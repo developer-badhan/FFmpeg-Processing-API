@@ -2,9 +2,11 @@
 package api
 
 import (
+	"database/sql"
 	"log/slog"
 	"time"
 
+	"github.com/developer-badhan/ffmpeg-api/internal/auth"
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
 )
 
@@ -14,4 +16,8 @@ type App struct {
 	Config    *config.Config
 	Logger    *slog.Logger
 	StartedAt time.Time
+
+	DB      *sql.DB
+	Keys    *auth.Store
+	Limiter *auth.Limiter
 }

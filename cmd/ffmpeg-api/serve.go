@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/developer-badhan/ffmpeg-api/internal/api"
+	"github.com/developer-badhan/ffmpeg-api/internal/auth"
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
+	"github.com/developer-badhan/ffmpeg-api/internal/db"
 	"github.com/developer-badhan/ffmpeg-api/internal/logging"
 	"github.com/developer-badhan/ffmpeg-api/internal/version"
 )
@@ -32,7 +34,24 @@ func runServe(args []string) error {
 	logger.Info("starting", "command", "serve", "version", version.String(),
 		"addr", cfg.HTTPAddr, "env", cfg.AppEnv, "no_worker", *noWorker)
 
-	app := &api.App{Config: cfg, Logger: logger, StartedAt: time.Now()}
+	database, err := db.Open(cfg.DatabasePath)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer database.Close()
+
+	if cfg.AutoMigrate {
+		if err := db.Migrate(context.Background(), database); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+		logger.Info("migrations_applied")
+	}
+
+	limiter := auth.NewLimiter()
+	app := &api.App{
+		Config: cfg, Logger: logger, StartedAt: time.Now(),
+		DB: database, Keys: auth.NewStore(database), Limiter: limiter,
+	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           app.NewRouter(),
@@ -45,6 +64,7 @@ func runServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go limiter.StartJanitor(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
