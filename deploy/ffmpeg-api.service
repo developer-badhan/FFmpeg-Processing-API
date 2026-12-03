@@ -1,0 +1,41 @@
+[Unit]
+Description=FFmpeg Processing API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ffmpegapi
+Group=ffmpegapi
+WorkingDirectory=/var/lib/ffmpeg-api
+EnvironmentFile=/etc/ffmpeg-api/ffmpeg-api.env
+ExecStart=/opt/ffmpeg-api/bin/ffmpeg-api serve
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=60
+KillMode=mixed
+
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/var/lib/ffmpeg-api
+LimitNOFILE=65535
+MemoryMax=1500M
+CPUQuota=180%
+TasksMax=256
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
