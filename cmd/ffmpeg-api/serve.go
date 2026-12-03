@@ -16,6 +16,7 @@ import (
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
 	"github.com/developer-badhan/ffmpeg-api/internal/db"
 	"github.com/developer-badhan/ffmpeg-api/internal/logging"
+	"github.com/developer-badhan/ffmpeg-api/internal/storage"
 	"github.com/developer-badhan/ffmpeg-api/internal/version"
 )
 
@@ -51,6 +52,7 @@ func runServe(args []string) error {
 	app := &api.App{
 		Config: cfg, Logger: logger, StartedAt: time.Now(),
 		DB: database, Keys: auth.NewStore(database), Limiter: limiter,
+		Storage: storage.New(cfg),
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

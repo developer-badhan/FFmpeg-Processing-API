@@ -17,8 +17,10 @@ func (a *App) NewRouter() http.Handler {
 	mux.HandleFunc("GET /api/v1/health", a.handleHealth)
 	mux.HandleFunc("GET /api/v1/ready", a.handleReady)
 
-	// Protected endpoints are registered in later stages, e.g.:
-	// mux.Handle("POST /api/v1/probe", a.protect("probe", http.HandlerFunc(a.handleProbe)))
+	// Protected endpoints: auth -> per-key rate limit -> handler.
+	mux.Handle("POST /api/v1/probe", a.protect("probe", http.HandlerFunc(a.handleProbe)))
+
+	// mux.Handle("POST /api/v1/jobs", a.protect("jobs:write", http.HandlerFunc(a.handleCreateJob)))
 
 	var h http.Handler = mux
 	h = middleware.AccessLog(a.Logger)(h)

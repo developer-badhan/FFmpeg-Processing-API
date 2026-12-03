@@ -8,6 +8,7 @@ import (
 
 	"github.com/developer-badhan/ffmpeg-api/internal/auth"
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
+	"github.com/developer-badhan/ffmpeg-api/internal/storage"
 )
 
 // App holds the shared dependencies of all handlers. It is constructed once at
@@ -20,4 +21,5 @@ type App struct {
 	DB      *sql.DB
 	Keys    *auth.Store
 	Limiter *auth.Limiter
+	Storage *storage.Storage
 }
