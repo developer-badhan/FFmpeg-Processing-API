@@ -1,0 +1,237 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/developer-badhan/ffmpeg-api/internal/auth"
+	"github.com/developer-badhan/ffmpeg-api/internal/config"
+	"github.com/developer-badhan/ffmpeg-api/internal/db"
+	"github.com/developer-badhan/ffmpeg-api/internal/jobs"
+	"github.com/developer-badhan/ffmpeg-api/internal/logging"
+	"github.com/developer-badhan/ffmpeg-api/internal/storage"
+)
+
+func integrationApp(t *testing.T) (*httptest.Server, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	cfg := &config.Config{
+		AppEnv: "development", HTTPAddr: "127.0.0.1:0",
+		PublicBaseURL: "http://127.0.0.1",
+		DatabasePath:  filepath.Join(root, "db", "ffmpeg.db"),
+		UploadDir:     filepath.Join(root, "uploads"),
+		OutputDir:     filepath.Join(root, "outputs"),
+		TempDir:       filepath.Join(root, "temp"),
+		FFMPEGBinary:  "ffmpeg", FFPROBEBinary: "ffprobe",
+		MaxUploadBytes: 1 << 28, MaxOptionsBytes: 16384,
+		MaxVideoDurationSeconds: 7200, MaxAudioDurationSeconds: 3600,
+		MaxVideoWidth: 3840, MaxVideoHeight: 2160,
+		WorkerConcurrency: 1, MaxConcurrentUploads: 2,
+		MaxQueuedPerKey: 5, MaxQueuedGlobal: 100,
+		MinFreeDiskMB: 0, DefaultRateLimitPerMin: 600,
+		JobTimeoutVideoSeconds: 60, JobTimeoutAudioSeconds: 60,
+		JobTimeoutThumbnailSeconds: 60, JobMaxAttempts: 2,
+		JobOutputRetentionHours: 24, JobRowRetentionDays: 7,
+		LogLevel: "error", LogFormat: "text", AutoMigrate: true,
+		ShutdownGraceSeconds: 5, CleanupIntervalMinutes: 10,
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	database, err := db.Open(cfg.DatabasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(context.Background(), database); err != nil {
+		t.Fatal(err)
+	}
+	keyStore := auth.NewStore(database)
+	_, fullKey, err := keyStore.Create(context.Background(), "integration", 600, 1, 1<<28)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherKey, err := keyStore.Create(context.Background(), "other", 600, 1, 1<<28)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	logger := logging.New(cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	manager := jobs.NewManager(cfg, logger, db.NewJobs(database), jobs.NewRegistry())
+	manager.Start(ctx)
+
+	app := &App{
+		Config: cfg, Logger: logger, StartedAt: time.Now(),
+		DB: database, Keys: keyStore, Limiter: auth.NewLimiter(),
+		Storage: storage.New(cfg), Jobs: db.NewJobs(database),
+		Manager: manager, UploadSem: make(chan struct{}, cfg.MaxConcurrentUploads),
+	}
+	srv := httptest.NewServer(app.NewRouter())
+	t.Cleanup(func() {
+		srv.Close()
+		cancel()
+		_ = database.Close()
+	})
+	return srv, fullKey, otherKey
+}
+
+func makeFixture(t *testing.T) string {
+	t.Helper()
+	for _, b := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(b); err != nil {
+			t.Skipf("%s not installed", b)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "song.flac")
+	cmd := exec.Command("ffmpeg", "-y", "-v", "error",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+		"-t", "2", "-c:a", "flac", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate fixture: %v: %s", err, out)
+	}
+	return path
+}
+
+func submitRaw(t *testing.T, srv *httptest.Server, key, profile, options, fixture string) (int, []byte) {
+	t.Helper()
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	f, err := os.Open(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	part, err := w.CreateFormFile("file", filepath.Base(fixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.WriteField("profile", profile)
+	_ = w.WriteField("options", options)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/jobs", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, data
+}
+
+func submitJob(t *testing.T, srv *httptest.Server, key, profile, options, fixture string) string {
+	t.Helper()
+	status, data := submitRaw(t, srv, key, profile, options, fixture)
+	if status != http.StatusAccepted {
+		t.Fatalf("submit: want 202, got %d: %s", status, data)
+	}
+	var envelope struct {
+		Data struct {
+			JobID string `json:"job_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	return envelope.Data.JobID
+}
+
+func getStatus(t *testing.T, srv *httptest.Server, key, jobID string) map[string]any {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/jobs/"+jobID, nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status: got %d: %s", resp.StatusCode, data)
+	}
+	var env struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		t.Fatal(err)
+	}
+	return env.Data
+}
+
+func waitTerminal(t *testing.T, srv *httptest.Server, key, jobID string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		data := getStatus(t, srv, key, jobID)
+		switch data["status"] {
+		case "completed", "failed", "canceled":
+			return data
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatal("job did not reach a terminal state")
+	return nil
+}
+
+func TestJobLifecycleAudioConvert(t *testing.T) {
+	srv, key, _ := integrationApp(t)
+	fixture := makeFixture(t)
+	jobID := submitJob(t, srv, key, "audio.convert", `{"format":"mp3","bitrate":"128k"}`, fixture)
+	data := waitTerminal(t, srv, key, jobID)
+	if data["status"] != "completed" {
+		t.Fatalf("job did not complete: %+v", data)
+	}
+	out, ok := data["output"].(map[string]any)
+	if !ok || out["filename"] != "output.mp3" {
+		t.Fatalf("unexpected output metadata: %+v", data["output"])
+	}
+	if out["size_bytes"].(float64) <= 0 || out["sha256"] == "" {
+		t.Fatalf("bad output metadata: %+v", out)
+	}
+}
+
+func TestInvalidOptionsRejectedAtSubmission(t *testing.T) {
+	srv, key, _ := integrationApp(t)
+	fixture := makeFixture(t)
+	status, body := submitRaw(t, srv, key, "audio.convert", `{"bitrate":"999k"}`, fixture)
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("want 422, got %d: %s", status, body)
+	}
+}
+
+func TestOwnershipIsEnforced(t *testing.T) {
+	srv, key, otherKey := integrationApp(t)
+	fixture := makeFixture(t)
+	jobID := submitJob(t, srv, key, "audio.convert", `{"format":"mp3"}`, fixture)
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/jobs/"+jobID, nil)
+	req.Header.Set("Authorization", "Bearer "+otherKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("want 404 for unowned job, got %d", resp.StatusCode)
+	}
+}

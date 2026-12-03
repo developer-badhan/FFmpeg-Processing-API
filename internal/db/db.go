@@ -24,7 +24,7 @@ func Open(path string) (*sql.DB, error) {
 	dsn := fmt.Sprintf(
 		"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&"+
 			"_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&"+
-			"_pragma=wal_autocheckpoint(1000)",
+			"_pragma=wal_autocheckpoint(1000)&_txlock=immediate",
 		path,
 	)
 	database, err := sql.Open("sqlite", dsn)

@@ -19,8 +19,10 @@ func (a *App) NewRouter() http.Handler {
 
 	// Protected endpoints: auth -> per-key rate limit -> handler.
 	mux.Handle("POST /api/v1/probe", a.protect("probe", http.HandlerFunc(a.handleProbe)))
-
-	// mux.Handle("POST /api/v1/jobs", a.protect("jobs:write", http.HandlerFunc(a.handleCreateJob)))
+	mux.Handle("POST /api/v1/jobs", a.protect("jobs:write", http.HandlerFunc(a.handleCreateJob)))
+	mux.Handle("GET /api/v1/jobs/{id}", a.protect("jobs:read", http.HandlerFunc(a.handleJobStatus)))
+	mux.Handle("DELETE /api/v1/jobs/{id}", a.protect("jobs:write", http.HandlerFunc(a.handleDeleteJob)))
+	// GET /api/v1/jobs/{id}/download is added in Stage 5.
 
 	var h http.Handler = mux
 	h = middleware.AccessLog(a.Logger)(h)

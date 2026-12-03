@@ -15,6 +15,7 @@ import (
 	"github.com/developer-badhan/ffmpeg-api/internal/auth"
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
 	"github.com/developer-badhan/ffmpeg-api/internal/db"
+	"github.com/developer-badhan/ffmpeg-api/internal/jobs"
 	"github.com/developer-badhan/ffmpeg-api/internal/logging"
 	"github.com/developer-badhan/ffmpeg-api/internal/storage"
 	"github.com/developer-badhan/ffmpeg-api/internal/version"
@@ -52,8 +53,18 @@ func runServe(args []string) error {
 	app := &api.App{
 		Config: cfg, Logger: logger, StartedAt: time.Now(),
 		DB: database, Keys: auth.NewStore(database), Limiter: limiter,
-		Storage: storage.New(cfg),
+		Storage:   storage.New(cfg),
+		Jobs:      db.NewJobs(database),
+		UploadSem: make(chan struct{}, cfg.MaxConcurrentUploads),
 	}
+
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
+	if !*noWorker {
+		app.Manager = jobs.NewManager(cfg, logger, app.Jobs, jobs.NewRegistry())
+		app.Manager.Start(workerCtx)
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           app.NewRouter(),
@@ -84,9 +95,24 @@ func runServe(args []string) error {
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
+		cancel()
 		return fmt.Errorf("graceful shutdown: %w", err)
+	}
+	cancel()
+
+	// Stop claiming new jobs, then give running jobs a bounded grace period.
+	workerCancel()
+	if app.Manager != nil {
+		graceCtx, graceCancel := context.WithTimeout(context.Background(),
+			time.Duration(cfg.ShutdownGraceSeconds)*time.Second)
+		if !app.Manager.Wait(graceCtx) {
+			logger.Warn("shutdown_grace_expired")
+		}
+		graceCancel()
+		if err := app.Manager.RequeueOwned(context.Background()); err != nil {
+			logger.Warn("requeue_owned_failed", "error", err)
+		}
 	}
 	logger.Info("stopped")
 	return nil

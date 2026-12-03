@@ -8,6 +8,8 @@ import (
 
 	"github.com/developer-badhan/ffmpeg-api/internal/auth"
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
+	"github.com/developer-badhan/ffmpeg-api/internal/db"
+	"github.com/developer-badhan/ffmpeg-api/internal/jobs"
 	"github.com/developer-badhan/ffmpeg-api/internal/storage"
 )
 
@@ -18,8 +20,11 @@ type App struct {
 	Logger    *slog.Logger
 	StartedAt time.Time
 
-	DB      *sql.DB
-	Keys    *auth.Store
-	Limiter *auth.Limiter
-	Storage *storage.Storage
+	DB        *sql.DB
+	Keys      *auth.Store
+	Limiter   *auth.Limiter
+	Storage   *storage.Storage
+	Jobs      *db.Jobs
+	Manager   *jobs.Manager
+	UploadSem chan struct{}
 }

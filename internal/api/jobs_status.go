@@ -1,0 +1,66 @@
+package api
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/developer-badhan/ffmpeg-api/internal/api/middleware"
+	"github.com/developer-badhan/ffmpeg-api/internal/domain"
+	"github.com/developer-badhan/ffmpeg-api/internal/httpx"
+)
+
+// handleJobStatus returns the public status of one job. A failed job is still
+// a 200 response; the failure is expressed in the payload.
+func (a *App) handleJobStatus(w http.ResponseWriter, r *http.Request) {
+	key := middleware.KeyFrom(r.Context())
+	id := r.PathValue("id")
+	job, err := a.Jobs.GetOwned(r.Context(), id, key.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		httpx.Fail(w, r, http.StatusNotFound, "not_found", "Job not found", nil)
+		return
+	}
+	if err != nil {
+		a.Logger.Error("get_job_failed", "job_id", id, "error", err)
+		httpx.Fail(w, r, http.StatusInternalServerError, "internal_error",
+			"Could not read job", nil)
+		return
+	}
+
+	payload := map[string]any{
+		"job_id":      job.ID,
+		"profile":     job.Profile,
+		"status":      string(job.Status),
+		"progress":    job.Progress,
+		"created_at":  job.CreatedAt,
+		"started_at":  nullableString(job.StartedAt),
+		"finished_at": nullableString(job.FinishedAt),
+		"expires_at":  job.ExpiresAt,
+		"error":       nil,
+		"output":      nil,
+	}
+	if job.ErrorCode != "" {
+		payload["error"] = domain.Error{Code: job.ErrorCode, Message: job.ErrorMessage}
+	}
+	if job.Status == domain.StatusCompleted && job.OutputPath != "" {
+		if _, err := os.Stat(filepath.Join(a.Config.OutputDir, job.OutputPath)); err == nil {
+			payload["output"] = map[string]any{
+				"filename":     job.OutputName,
+				"size_bytes":   job.OutputSize,
+				"mime":         job.OutputMIME,
+				"sha256":       job.OutputSHA256,
+				"download_url": a.Config.PublicBaseURL + "/api/v1/jobs/" + job.ID + "/download",
+			}
+		}
+	}
+	httpx.Success(w, http.StatusOK, payload)
+}
+
+func nullableString(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
