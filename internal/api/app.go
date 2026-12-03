@@ -1,0 +1,17 @@
+// Package api wires the HTTP router, middleware and handlers together.
+package api
+
+import (
+	"log/slog"
+	"time"
+
+	"github.com/developer-badhan/ffmpeg-api/internal/config"
+)
+
+// App holds the shared dependencies of all handlers. It is constructed once at
+// startup and grows as features are added in later build stages.
+type App struct {
+	Config    *config.Config
+	Logger    *slog.Logger
+	StartedAt time.Time
+}
