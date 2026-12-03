@@ -22,7 +22,7 @@ func (a *App) NewRouter() http.Handler {
 	mux.Handle("POST /api/v1/jobs", a.protect("jobs:write", http.HandlerFunc(a.handleCreateJob)))
 	mux.Handle("GET /api/v1/jobs/{id}", a.protect("jobs:read", http.HandlerFunc(a.handleJobStatus)))
 	mux.Handle("DELETE /api/v1/jobs/{id}", a.protect("jobs:write", http.HandlerFunc(a.handleDeleteJob)))
-	// GET /api/v1/jobs/{id}/download is added in Stage 5.
+	mux.Handle("GET /api/v1/jobs/{id}/download", a.protect("jobs:read", http.HandlerFunc(a.handleDownload)))
 
 	var h http.Handler = mux
 	h = middleware.AccessLog(a.Logger)(h)

@@ -210,6 +210,57 @@ func TestJobLifecycleAudioConvert(t *testing.T) {
 	}
 }
 
+func TestDownloadSupportsRangeAndETag(t *testing.T) {
+	srv, key, _ := integrationApp(t)
+	fixture := makeFixture(t)
+	jobID := submitJob(t, srv, key, "audio.convert", `{"format":"mp3"}`, fixture)
+	status := waitTerminal(t, srv, key, jobID)
+	if status["status"] != "completed" {
+		t.Fatalf("job did not complete: %+v", status)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/jobs/"+jobID+"/download", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Range", "bytes=0-15")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("want 206, got %d", resp.StatusCode)
+	}
+	if resp.Header.Get("Content-Range") == "" || resp.Header.Get("ETag") == "" {
+		t.Fatalf("missing range headers: %v", resp.Header)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if len(body) != 16 {
+		t.Fatalf("want 16 bytes, got %d", len(body))
+	}
+	if resp.Header.Get("Content-Disposition") == "" || resp.Header.Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("bad download headers: %v", resp.Header)
+	}
+}
+
+func TestDownloadBeforeCompletionIsConflict(t *testing.T) {
+	srv, key, _ := integrationApp(t)
+	fixture := makeFixture(t)
+	jobID := submitJob(t, srv, key, "audio.convert", `{"format":"mp3"}`, fixture)
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/jobs/"+jobID+"/download", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict && resp.StatusCode != http.StatusOK {
+		// The tiny audio job can finish before the request arrives; 200 then
+		// means the job completed and the file is downloadable.
+		t.Fatalf("want 409 (or 200 if already done), got %d", resp.StatusCode)
+	}
+}
+
 func TestInvalidOptionsRejectedAtSubmission(t *testing.T) {
 	srv, key, _ := integrationApp(t)
 	fixture := makeFixture(t)

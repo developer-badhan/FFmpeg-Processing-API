@@ -1,0 +1,70 @@
+package api
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/developer-badhan/ffmpeg-api/internal/api/middleware"
+	"github.com/developer-badhan/ffmpeg-api/internal/domain"
+	"github.com/developer-badhan/ffmpeg-api/internal/httpx"
+	"github.com/developer-badhan/ffmpeg-api/internal/storage"
+)
+
+// handleDownload streams a completed output with Range and ETag support. It
+// never exposes the filesystem path.
+func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
+	key := middleware.KeyFrom(r.Context())
+	id := r.PathValue("id")
+	job, err := a.Jobs.GetOwned(r.Context(), id, key.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		httpx.Fail(w, r, http.StatusNotFound, "not_found", "Job not found", nil)
+		return
+	}
+	if err != nil {
+		httpx.Fail(w, r, http.StatusInternalServerError, "internal_error",
+			"Could not read job", nil)
+		return
+	}
+	if job.Status == domain.StatusQueued || job.Status == domain.StatusProcessing {
+		httpx.Fail(w, r, http.StatusConflict, "job_not_ready",
+			"Output is not ready yet", nil)
+		return
+	}
+	if job.Status != domain.StatusCompleted || job.OutputPath == "" {
+		httpx.Fail(w, r, http.StatusNotFound, "not_found", "Output not found", nil)
+		return
+	}
+
+	path := filepath.Join(a.Config.OutputDir, job.OutputPath)
+	f, err := os.Open(path)
+	if err != nil {
+		httpx.Fail(w, r, http.StatusNotFound, "not_found", "Output not found", nil)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		httpx.Fail(w, r, http.StatusNotFound, "not_found", "Output not found", nil)
+		return
+	}
+
+	name := storage.SafeName(job.OutputName)
+	mime := job.OutputMIME
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	w.Header().Set("ETag", `"sha256:`+job.OutputSHA256+`"`)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, name, info.ModTime(), f)
+
+	a.Logger.Info("download_completed",
+		"request_id", httpx.RequestIDFrom(r.Context()),
+		"job_id", job.ID, "key_prefix", key.KeyPrefix, "bytes", info.Size())
+}

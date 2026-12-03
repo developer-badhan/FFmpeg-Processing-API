@@ -78,6 +78,7 @@ func runServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go limiter.StartJanitor(ctx)
+	go storage.NewCleanup(cfg, app.Jobs, logger).StartTicker(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
