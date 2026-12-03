@@ -32,3 +32,14 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Implementation plan / spec documents (never commit these)
+ffmpeg-processing-api-implementation-plan.md
+*implementation-plan*.md
+
+# Local runtime data and generated artifacts
+.env.local
+var/
+bin/
+testdata/
+
