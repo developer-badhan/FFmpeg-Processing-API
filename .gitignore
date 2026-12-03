@@ -20,7 +20,7 @@ coverage.xml
 profile.cov
 
 # Dependency directories (remove the comment below to include it)
-# vendor/
+vendor/
 
 # Go workspace file
 go.work
@@ -30,16 +30,11 @@ go.work.sum
 .env
 
 # Editor/IDE
-# .idea/
-# .vscode/
-
-# Implementation plan / spec documents (never commit these)
-ffmpeg-processing-api-implementation-plan.md
-*implementation-plan*.md
+.idea/
+.vscode/
 
 # Local runtime data and generated artifacts
 .env.local
 var/
 bin/
 testdata/
-
