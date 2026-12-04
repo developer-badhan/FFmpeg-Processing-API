@@ -40,6 +40,30 @@ func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	name := storage.SafeName(job.OutputName)
+	mime := job.OutputMIME
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	if a.Store.String() == "s3" {
+		// Object-storage backend: stream the object straight to the client.
+		w.Header().Set("ETag", `"sha256:`+job.OutputSHA256+`"`)
+		n, err := a.Store.Download(r.Context(), job.OutputPath, w)
+		if err != nil {
+			a.Logger.Error("download_failed", "job_id", job.ID, "key", job.OutputPath, "error", err)
+			return
+		}
+		a.Logger.Info("download_completed",
+			"request_id", httpx.RequestIDFrom(r.Context()),
+			"job_id", job.ID, "key_prefix", key.KeyPrefix, "bytes", n, "backend", "s3")
+		return
+	}
+
 	path := filepath.Join(a.Config.OutputDir, job.OutputPath)
 	f, err := os.Open(path)
 	if err != nil {
@@ -52,17 +76,7 @@ func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, http.StatusNotFound, "not_found", "Output not found", nil)
 		return
 	}
-
-	name := storage.SafeName(job.OutputName)
-	mime := job.OutputMIME
-	if mime == "" {
-		mime = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
 	w.Header().Set("ETag", `"sha256:`+job.OutputSHA256+`"`)
-	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, name, info.ModTime(), f)
 
 	a.Logger.Info("download_completed",

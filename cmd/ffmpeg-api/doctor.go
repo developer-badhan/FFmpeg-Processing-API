@@ -9,6 +9,7 @@ import (
 
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
 	"github.com/developer-badhan/ffmpeg-api/internal/db"
+	"github.com/developer-badhan/ffmpeg-api/internal/logging"
 	"github.com/developer-badhan/ffmpeg-api/internal/media"
 	"github.com/developer-badhan/ffmpeg-api/internal/storage"
 )
@@ -111,9 +112,37 @@ func runDoctor(_ []string) error {
 	check("addr", true, cfg.HTTPAddr)
 	check("public_url", true, cfg.PublicBaseURL)
 
+	fmt.Println("--- storage ---")
+	logger := logging.New(cfg)
+	store, serr := storage.NewObjectStore(cfg, logger)
+	if serr != nil {
+		check("storage", false, serr.Error())
+	} else if store.String() == "s3" {
+		check("storage", true, fmt.Sprintf("s3 bucket=%s endpoint=%s region=%s", cfg.R2Bucket, cfg.R2Endpoint, cfg.R2Region))
+		_, herr := store.Head(ctx, ".doctor-probe-missing")
+		if herr == nil || isNotFoundErr(herr) {
+			check("s3_reach", true, "endpoint reachable")
+		} else {
+			check("s3_reach", false, herr.Error())
+		}
+	} else {
+		check("storage", true, "local filesystem")
+	}
+
 	if fail > 0 {
 		return fmt.Errorf("doctor found %d problem(s)", fail)
 	}
 	fmt.Println("All checks passed.")
 	return nil
+}
+
+// isNotFoundErr reports whether err looks like a "missing object" response, which
+// still proves the endpoint is reachable.
+func isNotFoundErr(err error) bool {
+	if err == nil {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "not found") || strings.Contains(s, "notfound") ||
+		strings.Contains(s, "nosuchkey") || strings.Contains(s, "404")
 }

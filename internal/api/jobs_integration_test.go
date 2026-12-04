@@ -78,13 +78,14 @@ func integrationApp(t *testing.T) (*httptest.Server, string, string) {
 
 	logger := logging.New(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
-	manager := jobs.NewManager(cfg, logger, db.NewJobs(database), jobs.NewRegistry())
+	store := storage.NewLocalStore(cfg.UploadDir, cfg.OutputDir)
+	manager := jobs.NewManager(cfg, logger, db.NewJobs(database), jobs.NewRegistry(), store)
 	manager.Start(ctx)
 
 	app := &App{
 		Config: cfg, Logger: logger, StartedAt: time.Now(),
 		DB: database, Keys: keyStore, Limiter: auth.NewLimiter(),
-		Storage: storage.New(cfg), Jobs: db.NewJobs(database),
+		Storage: storage.New(cfg), Store: store, Jobs: db.NewJobs(database),
 		Manager: manager, UploadSem: make(chan struct{}, cfg.MaxConcurrentUploads),
 	}
 	srv := httptest.NewServer(app.NewRouter())

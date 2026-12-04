@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/developer-badhan/ffmpeg-api/internal/httpx"
@@ -11,6 +12,17 @@ import (
 	"github.com/developer-badhan/ffmpeg-api/internal/storage"
 	"github.com/developer-badhan/ffmpeg-api/internal/version"
 )
+
+// isNotFoundErr reports whether err looks like a "missing object" response, which
+// still proves the object-storage endpoint is reachable.
+func isNotFoundErr(err error) bool {
+	if err == nil {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "not found") || strings.Contains(s, "notfound") ||
+		strings.Contains(s, "nosuchkey") || strings.Contains(s, "404")
+}
 
 // handleHealthz is a liveness probe: it only reports that the process is alive.
 func (a *App) handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -64,6 +76,17 @@ func (a *App) handleReadyz(w http.ResponseWriter, r *http.Request) {
 			ok = false
 		} else {
 			checks["disk"] = "ok"
+		}
+	}
+
+	// Object-storage backend reachability (only meaningful for the s3 adapter).
+	if a.Store != nil && a.Store.String() == "s3" {
+		_, err := a.Store.Head(ctx, ".ready-probe-missing")
+		if err == nil || isNotFoundErr(err) {
+			checks["storage"] = "ok"
+		} else {
+			checks["storage"] = "error"
+			ok = false
 		}
 	}
 

@@ -66,6 +66,8 @@ type Config struct {
 	R2Bucket          string // single bucket holding all objects
 	InputPrefix       string // folder prefix for input objects (e.g. "input")
 	OutputPrefix      string // folder prefix for output objects (e.g. "output")
+	R2Region          string // S3 region; R2 expects "auto"
+	R2PathStyle       bool   // path-style addressing (MinIO needs true; R2/S3 default false)
 
 	// Signing secrets
 	JobSigningSecret      string
@@ -82,7 +84,7 @@ type Config struct {
 // it and creates the runtime directories. It never reads secrets such as API
 // keys — those are stored only in the database as hashes.
 func Load() (*Config, error) {
-	loadDotEnvLocal()
+	loadEnvFile()
 	c := &Config{
 		AppEnv:        env("APP_ENV", "production"),
 		HTTPAddr:      env("HTTP_ADDR", "127.0.0.1:8080"),
@@ -134,6 +136,8 @@ func Load() (*Config, error) {
 		R2Bucket:          env("R2_BUCKET", ""),
 		InputPrefix:       env("INPUT_PREFIX", "input"),
 		OutputPrefix:      env("OUTPUT_PREFIX", "output"),
+		R2Region:          env("R2_REGION", "auto"),
+		R2PathStyle:       envBool("R2_PATH_STYLE", false),
 
 		// Signing secrets
 		JobSigningSecret:      env("JOB_SIGNING_SECRET", ""),
@@ -326,12 +330,21 @@ func envBool(key string, def bool) bool {
 	return b
 }
 
-// loadDotEnvLocal populates unset (or empty) environment variables from
-// .env.local when present in the working directory or an ancestor directory so
-// CLI commands (e.g. key create, migrate) match scripts/dev.sh without manual
-// sourcing.
-func loadDotEnvLocal() {
-	path := findDotEnvLocal()
+// loadEnvFile populates unset (or empty) environment variables from the
+// appropriate dotenv file. Production (APP_ENV=production) loads ".env"; local
+// development loads ".env.local". Existing environment variables always win, so
+// systemd EnvironmentFile and CI settings are never overridden.
+func loadEnvFile() {
+	if strings.EqualFold(os.Getenv("APP_ENV"), "production") {
+		loadDotEnvFile(findDotEnv(".env"))
+		return
+	}
+	loadDotEnvFile(findDotEnv(".env.local"))
+}
+
+// loadDotEnvFile reads key=value pairs from path into the process environment
+// without overriding variables that are already set to a non-empty value.
+func loadDotEnvFile(path string) {
 	if path == "" {
 		return
 	}
@@ -364,13 +377,15 @@ func loadDotEnvLocal() {
 	}
 }
 
-func findDotEnvLocal() string {
+// findDotEnv walks up from the working directory looking for the named dotenv
+// file and returns its path, or "" when not found.
+func findDotEnv(name string) string {
 	dir, err := os.Getwd()
 	if err != nil {
-		return ".env.local"
+		return name
 	}
 	for {
-		candidate := filepath.Join(dir, ".env.local")
+		candidate := filepath.Join(dir, name)
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate
 		}

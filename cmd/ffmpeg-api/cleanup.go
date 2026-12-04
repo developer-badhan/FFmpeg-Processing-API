@@ -52,7 +52,11 @@ func runCleanup(args []string) error {
 	}
 
 	logger := logging.New(cfg)
-	summary := storage.NewCleanup(cfg, repo, logger).Run(context.Background())
+	store, err := storage.NewObjectStore(cfg, logger)
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	summary := storage.NewCleanup(cfg, repo, logger, store).Run(context.Background())
 	fmt.Printf("cleanup: %d rows deleted, %d files deleted, %d bytes reclaimed, %d errors\n",
 		summary.RowsDeleted, summary.FilesDeleted, summary.BytesReclaimed, summary.Errors)
 	return nil
