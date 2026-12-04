@@ -8,7 +8,7 @@ VERSION="${VERSION:-$(cd "$REPO_DIR" && git describe --tags --always 2>/dev/null
 
 cd "$REPO_DIR"
 CGO_ENABLED=0 go build -trimpath \
-  -ldflags "-s -w -X main.version=${VERSION}" \
+  -ldflags "-s -w -X github.com/developer-badhan/ffmpeg-api/internal/version.Version=${VERSION}" \
   -o /tmp/ffmpeg-api.new ./cmd/ffmpeg-api
 
 install -d -o ffmpegapi -g ffmpegapi -m 0750 "$BIN_DIR"
