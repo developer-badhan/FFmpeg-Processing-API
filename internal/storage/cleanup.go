@@ -20,6 +20,7 @@ type Cleanup struct {
 	cfg    *config.Config
 	repo   *db.Jobs
 	logger *slog.Logger
+	store  ObjectStore
 }
 
 // Summary reports the effect of one cleanup pass.
@@ -31,8 +32,8 @@ type Summary struct {
 }
 
 // NewCleanup constructs a cleanup runner.
-func NewCleanup(cfg *config.Config, repo *db.Jobs, logger *slog.Logger) *Cleanup {
-	return &Cleanup{cfg: cfg, repo: repo, logger: logger}
+func NewCleanup(cfg *config.Config, repo *db.Jobs, logger *slog.Logger, store ObjectStore) *Cleanup {
+	return &Cleanup{cfg: cfg, repo: repo, logger: logger, store: store}
 }
 
 // Run performs one full cleanup pass.
@@ -54,9 +55,24 @@ func (c *Cleanup) Run(ctx context.Context) Summary {
 			}
 			continue
 		}
-		n, bytes := removeJobDir(c.cfg.OutputDir, job.ID)
-		s.FilesDeleted += n
-		s.BytesReclaimed += bytes
+		if c.store != nil && c.store.String() == "s3" {
+			for _, out := range job.Outputs {
+				if out.Key == "" {
+					continue
+				}
+				if err := c.store.Delete(ctx, out.Key); err != nil {
+					s.Errors++
+					c.logger.Warn("cleanup_delete_object_failed", "job_id", job.ID, "key", out.Key, "error", err)
+				} else {
+					s.FilesDeleted++
+					s.BytesReclaimed += out.SizeBytes
+				}
+			}
+		} else {
+			n, bytes := removeJobDir(c.cfg.OutputDir, job.ID)
+			s.FilesDeleted += n
+			s.BytesReclaimed += bytes
+		}
 		if err := c.repo.MarkFilesDeleted(ctx, job.ID); err != nil {
 			s.Errors++
 			c.logger.Warn("cleanup_mark_deleted_failed", "job_id", job.ID, "error", err)

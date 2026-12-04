@@ -11,6 +11,7 @@ import (
 
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
 	"github.com/developer-badhan/ffmpeg-api/internal/db"
+	"github.com/developer-badhan/ffmpeg-api/internal/storage"
 )
 
 const (
@@ -31,12 +32,12 @@ type Manager struct {
 }
 
 // NewManager builds a manager with a unique worker identity.
-func NewManager(cfg *config.Config, logger *slog.Logger, repo *db.Jobs, reg *registry) *Manager {
+func NewManager(cfg *config.Config, logger *slog.Logger, repo *db.Jobs, reg *registry, store storage.ObjectStore) *Manager {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return &Manager{
 		cfg: cfg, logger: logger, repo: repo, registry: reg,
-		runner:   &runner{cfg: cfg, logger: logger, repo: repo, registry: reg},
+		runner:   &runner{cfg: cfg, logger: logger, repo: repo, registry: reg, store: store},
 		workerID: "worker_" + hex.EncodeToString(b),
 	}
 }

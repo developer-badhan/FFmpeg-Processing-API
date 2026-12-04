@@ -71,7 +71,7 @@ func TestCleanupRemovesExpiredOutputsAndOldRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summary := NewCleanup(cfg, repo, slog.Default()).Run(context.Background())
+	summary := NewCleanup(cfg, repo, slog.Default(), NewLocalStore(cfg.UploadDir, cfg.OutputDir)).Run(context.Background())
 	if summary.FilesDeleted == 0 || summary.BytesReclaimed <= 0 {
 		t.Fatalf("expired output was not removed: %+v", summary)
 	}

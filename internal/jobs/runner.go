@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"time"
 
@@ -32,6 +33,7 @@ type runner struct {
 	logger   *slog.Logger
 	repo     *db.Jobs
 	registry *registry
+	store    storage.ObjectStore
 }
 
 func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
@@ -60,13 +62,31 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 		return outcomeFailed
 	}
 
-	inputPath := filepath.Join(uploadRoot, job.InputPath)
 	tempDir := filepath.Join(tempRoot, job.ID)
 	if err := os.MkdirAll(tempDir, 0o750); err != nil {
 		r.fail(job, "internal_error", "Could not create working directory", 0, "")
 		return outcomeFailed
 	}
 	defer os.RemoveAll(tempDir)
+
+	inputPath := filepath.Join(uploadRoot, job.InputPath)
+	if job.InputKey != "" {
+		// Object-storage input (signed/cloud job): stream the object into temp.
+		ext := filepath.Ext(job.InputKey)
+		inputPath = filepath.Join(tempDir, "input"+ext)
+		f, err := os.OpenFile(inputPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			r.fail(job, "internal_error", "Could not create input file", 0, err.Error())
+			return outcomeFailed
+		}
+		n, derr := r.store.Download(ctx, job.InputKey, f)
+		_ = f.Close()
+		if derr != nil {
+			r.fail(job, "download_failed", "Could not fetch input from storage", 0, derr.Error())
+			return outcomeFailed
+		}
+		r.logger.Info("input_downloaded", "job_id", job.ID, "key", job.InputKey, "bytes", n)
+	}
 
 	// Re-probe the stored input so validation uses real media facts, not client
 	// claims and not a stale in-memory value.
@@ -214,29 +234,54 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 		r.fail(job, "processing_failed", "FFmpeg produced no output", 0, "")
 		return outcomeFailed
 	}
-
-	destDir := filepath.Join(outputRoot, job.ID)
-	dest, err := storage.MoveOutput(src, destDir, outputName)
-	if err != nil {
-		r.fail(job, "internal_error", "Could not store output", 0, err.Error())
-		return outcomeFailed
-	}
-	sha, size, err := storage.FileSHA256(dest)
-	if err != nil || size == 0 {
-		r.fail(job, "internal_error", "Could not verify output", 0, err.Error())
-		return outcomeFailed
-	}
+	size := info.Size()
 
 	mime := profile.OutputMIME(opts)
 	if profile.OutputMode(opts) == domain.OutputZip {
 		mime = "application/zip"
 	}
+
+	sha, _, err := storage.FileSHA256(src)
+	if err != nil {
+		r.fail(job, "internal_error", "Could not verify output", 0, err.Error())
+		return outcomeFailed
+	}
+
+	cloud := r.store.String() == "s3"
+	var outputKey string
+	if cloud {
+		// Object-storage output (cloud job): upload to <output_prefix>/<job_id>/<name>.
+		outputKey = path.Join(r.cfg.OutputPrefix, job.ID, outputName)
+		f, err := os.Open(src)
+		if err != nil {
+			r.fail(job, "internal_error", "Could not open output", 0, err.Error())
+			return outcomeFailed
+		}
+		uerr := r.store.Upload(context.Background(), outputKey, f, size, mime)
+		_ = f.Close()
+		if uerr != nil {
+			r.fail(job, "internal_error", "Could not store output", 0, uerr.Error())
+			return outcomeFailed
+		}
+		r.logger.Info("output_uploaded", "job_id", job.ID, "key", outputKey, "bytes", size)
+	} else {
+		destDir := filepath.Join(outputRoot, job.ID)
+		if _, err := storage.MoveOutput(src, destDir, outputName); err != nil {
+			r.fail(job, "internal_error", "Could not store output", 0, err.Error())
+			return outcomeFailed
+		}
+		outputKey = filepath.Join(job.ID, outputName)
+	}
+
 	retention := time.Duration(r.cfg.JobOutputRetentionHours) * time.Hour
-	outputs := []domain.Output{{Key: filepath.Join(job.ID, outputName), SizeBytes: size, ContentType: mime, ChecksumSHA256: sha}}
+	outputs := []domain.Output{{Key: outputKey, SizeBytes: size, ContentType: mime, ChecksumSHA256: sha}}
 	if err := r.repo.MarkCompleted(context.Background(), job.ID, job.WorkerID, outputs, probe, retention); err != nil {
 		r.logger.Error("mark_completed_failed", "job_id", job.ID, "error", err)
 	}
-	_ = os.Remove(inputPath)
+	if !cloud {
+		// Local inputs are removed to reclaim disk; cloud inputs stay in the bucket.
+		_ = os.Remove(inputPath)
+	}
 
 	r.logger.Info("job_completed",
 		"job_id", job.ID, "profile", job.Profile,
