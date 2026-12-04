@@ -95,11 +95,7 @@ func keyList(args []string) error {
 	if len(args) != 0 {
 		return fmt.Errorf("key list takes no arguments")
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	database, err := db.Open(cfg.DatabasePath)
+	_, database, err := openKeyStore()
 	if err != nil {
 		return err
 	}
@@ -147,11 +143,7 @@ func keyRevoke(args []string) error {
 	if strings.TrimSpace(*prefix) == "" {
 		return fmt.Errorf("--prefix is required")
 	}
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	database, err := db.Open(cfg.DatabasePath)
+	_, database, err := openKeyStore()
 	if err != nil {
 		return err
 	}
