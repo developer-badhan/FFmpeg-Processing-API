@@ -39,7 +39,7 @@ func (a *App) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 		a.removeJobFiles(id)
 		w.WriteHeader(http.StatusNoContent)
 
-	case domain.StatusProcessing:
+	case domain.StatusDownloading, domain.StatusProbing, domain.StatusProcessing, domain.StatusUploading:
 		if err := a.Jobs.RequestCancel(r.Context(), id, key.ID); err != nil {
 			httpx.Fail(w, r, http.StatusInternalServerError, "internal_error",
 				"Could not request cancellation", nil)
