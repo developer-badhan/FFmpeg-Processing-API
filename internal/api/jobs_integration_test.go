@@ -3,7 +3,11 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -11,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -44,6 +49,11 @@ func integrationApp(t *testing.T) (*httptest.Server, string, string) {
 		JobOutputRetentionHours: 24, JobRowRetentionDays: 7,
 		LogLevel: "error", LogFormat: "text", AutoMigrate: true,
 		ShutdownGraceSeconds: 5, CleanupIntervalMinutes: 10,
+		JobSigningSecret:      "test-job-signing-secret",
+		CallbackSigningSecret: "test-callback-signing-secret",
+		MaxInputBytes:         1 << 28,
+		CallbackHostAllowlist: "localhost,127.0.0.1",
+		OutputPrefix:          "processed",
 	}
 	if err := cfg.EnsureDirs(); err != nil {
 		t.Fatal(err)
@@ -284,5 +294,41 @@ func TestOwnershipIsEnforced(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("want 404 for unowned job, got %d", resp.StatusCode)
+	}
+}
+
+func TestSignedJobCreateAndPoll(t *testing.T) {
+	srv, key, _ := integrationApp(t)
+	body := []byte(`{"job_id":"signed_job_1","r2_bucket":"incoming","r2_object_key":"videos/sample.mp4","operation":"video.compress","config":{"codec":"h264","crf":28},"callback_url":"http://127.0.0.1:9999/cb"}`)
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	mac := hmac.New(sha256.New, []byte("test-job-signing-secret"))
+	mac.Write([]byte(fmt.Sprintf("%s.%s", ts, body)))
+	sig := hex.EncodeToString(mac.Sum(nil))
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/jobs", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Timestamp", ts)
+	req.Header.Set("X-Signature", sig)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("want 202, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// Polling via /v1/jobs/{id} with Bearer key must succeed for signed job.
+	pollReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/jobs/signed_job_1", nil)
+	pollReq.Header.Set("Authorization", "Bearer "+key)
+	pollResp, err := http.DefaultClient.Do(pollReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pollResp.Body.Close()
+	if pollResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(pollResp.Body)
+		t.Fatalf("poll signed job: want 200, got %d: %s", pollResp.StatusCode, raw)
 	}
 }

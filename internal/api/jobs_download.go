@@ -29,7 +29,8 @@ func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
 			"Could not read job", nil)
 		return
 	}
-	if job.Status == domain.StatusQueued || job.Status == domain.StatusProcessing {
+	switch job.Status {
+	case domain.StatusQueued, domain.StatusDownloading, domain.StatusProbing, domain.StatusProcessing, domain.StatusUploading:
 		httpx.Fail(w, r, http.StatusConflict, "job_not_ready",
 			"Output is not ready yet", nil)
 		return
