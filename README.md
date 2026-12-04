@@ -80,6 +80,7 @@ Set `JOB_SIGNING_SECRET` and `CALLBACK_SIGNING_SECRET` in `.env.local` (leave `R
 ```bash
 ./scripts/dev.sh
 # or: make run
+# or: make dev   (hot reload — edit any .go file and the server auto-restarts)
 ```
 
 `scripts/dev.sh` automatically:
@@ -87,7 +88,9 @@ Set `JOB_SIGNING_SECRET` and `CALLBACK_SIGNING_SECRET` in `.env.local` (leave `R
 2. Creates `./var/database`, `./var/uploads`, `./var/outputs`, and `./var/temp`.
 3. Runs idempotent SQLite migrations (`go run ./cmd/ffmpeg-api migrate`).
 4. Checks for existing API keys and creates an initial `dev` key automatically if none exist (printing the `ffk_...` secret once).
-5. Starts `go run ./cmd/ffmpeg-api serve`.
+5. Starts `go run ./cmd/ffmpeg-api serve` (or, with `make dev`, runs it under [Air](https://github.com/air-verse/air) via `go run` for hot reload — nothing installed globally).
+
+> **Hot reload (`make dev`):** Air is executed with `go run github.com/air-verse/air@latest` (the `npx` equivalent for Go), so no global install is needed. It rebuilds and gracefully restarts the server on every `.go` change. Config lives in `.air.toml`.
 
 ### 4. Generate an API key manually (any time)
 
@@ -127,6 +130,7 @@ This creates `testdata/sample.mp4`, `testdata/sample.mp3`, `testdata/sample-vide
 | Target | Command | Description |
 |---|---|---|
 | `make run` | `./scripts/dev.sh` | Start local development server with `.env.local` |
+| `make dev` | `AIR=1 ./scripts/dev.sh` | Start local server with **hot reload** (Air via `go run`, no global install — edit any `.go` file and the server auto-rebuilds/restarts) |
 | `make build` | `CGO_ENABLED=0 go build ...` | Build static binary at `bin/ffmpeg-api` |
 | `make test` | `go test ./...` | Run all unit and integration tests |
 | `make test-race` | `go test -race ./...` | Run all tests with the Go race detector |
@@ -227,8 +231,10 @@ curl -i -X DELETE "$BASE/v1/jobs/$JOB_ID" -H "Authorization: Bearer $KEY"
 .
 ├── .env.example                          # Default environment variables template
 ├── .env.local                            # Local dev env overrides (gitignored)
+├── .air.toml                             # Air hot-reload config for `make dev`
 ├── Makefile                              # Build, test, lint, migrate, key, and dev shortcuts
 ├── README.md                             # Project documentation (this file)
+├── LICENSE                                 # MIT license text
 ├── run.md                                # Local WSL2/Windows/Postman runbook
 ├── go.mod / go.sum                       # Go module definition (modernc.org/sqlite, x/time)
 ├── cmd/ffmpeg-api/
@@ -329,4 +335,4 @@ curl -i -X DELETE "$BASE/v1/jobs/$JOB_ID" -H "Authorization: Bearer $KEY"
 
 ## License
 
-MIT-licensed.
+MIT-licensed. See [LICENSE](LICENSE) for the full license text.

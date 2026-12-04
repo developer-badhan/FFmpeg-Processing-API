@@ -124,7 +124,13 @@ Verify `testdata/` now contains these 5 files:
 ```bash
 ./scripts/dev.sh
 # or: make run
+# or: make dev   (hot reload — edit any .go file and the server auto-rebuilds/restarts)
 ```
+
+> **Hot reload with `make dev`:** runs the server under [Air](https://github.com/air-verse/air)
+> via `go run github.com/air-verse/air@latest` (the `npx` equivalent — **no global install**).
+> Every `.go` change rebuilds and gracefully restarts the server, so you see edits
+> immediately. Air is configured by `.air.toml`.
 
 What `./scripts/dev.sh` automatically does for you:
 1. Loads `.env.local` safely (no manual `source` needed).
