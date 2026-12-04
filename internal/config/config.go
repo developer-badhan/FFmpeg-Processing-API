@@ -4,6 +4,7 @@
 package config
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,6 +82,7 @@ type Config struct {
 // it and creates the runtime directories. It never reads secrets such as API
 // keys — those are stored only in the database as hashes.
 func Load() (*Config, error) {
+	loadDotEnvLocal()
 	c := &Config{
 		AppEnv:        env("APP_ENV", "production"),
 		HTTPAddr:      env("HTTP_ADDR", "127.0.0.1:8080"),
@@ -322,4 +324,40 @@ func envBool(key string, def bool) bool {
 		return def
 	}
 	return b
+}
+
+// loadDotEnvLocal populates unset environment variables from .env.local when
+// present in the working directory so CLI commands (e.g. key create) match
+// scripts/dev.sh without requiring manual sourcing.
+func loadDotEnvLocal() {
+	f, err := os.Open(".env.local")
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(k); exists {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+			v = v[1 : len(v)-1]
+		}
+		_ = os.Setenv(k, v)
+	}
 }
