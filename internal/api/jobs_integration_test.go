@@ -304,7 +304,7 @@ func TestSignedJobCreateAndPoll(t *testing.T) {
 	body := []byte(`{"job_id":"signed_job_1","r2_bucket":"incoming","r2_object_key":"videos/sample.mp4","operation":"video.compress","config":{"codec":"h264","crf":28},"callback_url":"http://127.0.0.1:9999/cb"}`)
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte("test-job-signing-secret"))
-	mac.Write([]byte(fmt.Sprintf("%s.%s", ts, body)))
+	mac.Write(fmt.Appendf(nil, "%s.%s", ts, body))
 	sig := hex.EncodeToString(mac.Sum(nil))
 
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/jobs", bytes.NewReader(body))
