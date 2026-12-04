@@ -14,13 +14,17 @@ func (a *App) NewRouter() http.Handler {
 	mux := http.NewServeMux()
 
 	// Public endpoints (no authentication).
-	mux.HandleFunc("GET /api/v1/health", a.handleHealth)
-	mux.HandleFunc("GET /api/v1/ready", a.handleReady)
+	mux.HandleFunc("GET /healthz", a.handleHealthz)
+	mux.HandleFunc("GET /readyz", a.handleReadyz)
+
+	// Signed job creation endpoint (auth via HMAC signature, not API key).
+	mux.Handle("POST /v1/jobs", http.HandlerFunc(a.handleSignedJobCreate))
+
+	// Polling endpoint (auth via API key, same as other job endpoints).
+	mux.Handle("GET /v1/jobs/{id}", a.protect("jobs:read", http.HandlerFunc(a.handleJobStatus)))
 
 	// Protected endpoints: auth -> per-key rate limit -> handler.
 	mux.Handle("POST /api/v1/probe", a.protect("probe", http.HandlerFunc(a.handleProbe)))
-	mux.Handle("POST /api/v1/jobs", a.protect("jobs:write", http.HandlerFunc(a.handleCreateJob)))
-	mux.Handle("GET /api/v1/jobs/{id}", a.protect("jobs:read", http.HandlerFunc(a.handleJobStatus)))
 	mux.Handle("DELETE /api/v1/jobs/{id}", a.protect("jobs:write", http.HandlerFunc(a.handleDeleteJob)))
 	mux.Handle("GET /api/v1/jobs/{id}/download", a.protect("jobs:read", http.HandlerFunc(a.handleDownload)))
 

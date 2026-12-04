@@ -12,8 +12,8 @@ import (
 	"github.com/developer-badhan/ffmpeg-api/internal/version"
 )
 
-// handleHealth is a liveness probe: it only reports that the process is alive.
-func (a *App) handleHealth(w http.ResponseWriter, _ *http.Request) {
+// handleHealthz is a liveness probe: it only reports that the process is alive.
+func (a *App) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	httpx.Success(w, http.StatusOK, map[string]any{
 		"status":         "ok",
 		"version":        version.String(),
@@ -21,10 +21,10 @@ func (a *App) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// handleReady verifies the database, FFmpeg binaries, directories and disk
+// handleReadyz verifies the database, FFmpeg binaries, directories and disk
 // space. Details are boolean/ok strings only — no paths or versions leak to
 // clients.
-func (a *App) handleReady(w http.ResponseWriter, r *http.Request) {
+func (a *App) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
