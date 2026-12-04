@@ -232,8 +232,8 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 		mime = "application/zip"
 	}
 	retention := time.Duration(r.cfg.JobOutputRetentionHours) * time.Hour
-	if err := r.repo.MarkCompleted(context.Background(), job.ID, job.WorkerID,
-		filepath.Join(job.ID, outputName), outputName, mime, sha, size, retention); err != nil {
+	outputs := []domain.Output{{Key: filepath.Join(job.ID, outputName), SizeBytes: size, ContentType: mime, ChecksumSHA256: sha}}
+	if err := r.repo.MarkCompleted(context.Background(), job.ID, job.WorkerID, outputs, probe, retention); err != nil {
 		r.logger.Error("mark_completed_failed", "job_id", job.ID, "error", err)
 	}
 	_ = os.Remove(inputPath)
