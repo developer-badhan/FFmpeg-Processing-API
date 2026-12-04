@@ -70,4 +70,12 @@ else
 fi
 
 echo "==> Starting ffmpeg-api on ${HTTP_ADDR:-127.0.0.1:8080} (env=${APP_ENV:-development})..."
+
+# AIR=1 runs the server under Air (hot reload) via `go run` — no global
+# install required, exactly like `npx`. Any .go change rebuilds + restarts.
+if [ "${AIR:-0}" = "1" ]; then
+  echo "==> Hot-reload mode (air via go run). Edit any .go file to auto-reload."
+  exec go run github.com/air-verse/air@latest -c .air.toml
+fi
+
 exec go run ./cmd/ffmpeg-api serve

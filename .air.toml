@@ -1,0 +1,24 @@
+# Air hot-reload config for `make dev`.
+# Air itself is executed with `go run github.com/air-verse/air@latest`
+# (no global install, like npx). On every .go change Air rebuilds and
+# restarts the server so you see the change immediately.
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  entrypoint = ["./bin/ffmpeg-api", "serve"]
+  cmd = "go build -o ./bin/ffmpeg-api ./cmd/ffmpeg-api"
+  include_ext = ["go"]
+  exclude_dir = ["var", "bin", "tmp", "testdata", ".git", ".kilo", ".vscode", "docs", "deploy", "scripts"]
+  exclude_regex = ["_test.go"]
+  delay = 1000
+  stop_after_error = true
+  send_interrupt = true
+  kill_delay = 3000
+
+[log]
+  time = true
+  main_only = false
+
+[misc]
+  clean_on_exit = true

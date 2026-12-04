@@ -37,4 +37,5 @@ go.work.sum
 .env.local
 var/
 bin/
+tmp/
 testdata/
