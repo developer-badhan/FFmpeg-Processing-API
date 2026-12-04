@@ -37,7 +37,13 @@ func (a *App) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.removeJobFiles(id)
-		w.WriteHeader(http.StatusNoContent)
+		a.Logger.Info("job_canceled", "job_id", id, "key_prefix", key.KeyPrefix)
+		httpx.Success(w, http.StatusOK, map[string]any{
+			"job_id":     id,
+			"status":     string(domain.StatusCanceled),
+			"message":    "Job canceled and its files were removed",
+			"status_url": a.Config.PublicBaseURL + "/api/v1/jobs/" + id,
+		})
 
 	case domain.StatusDownloading, domain.StatusProbing, domain.StatusProcessing, domain.StatusUploading:
 		if err := a.Jobs.RequestCancel(r.Context(), id, key.ID); err != nil {
@@ -62,7 +68,12 @@ func (a *App) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 				"Could not delete job", nil)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		a.Logger.Info("job_deleted", "job_id", id, "key_prefix", key.KeyPrefix)
+		httpx.Success(w, http.StatusOK, map[string]any{
+			"job_id":  id,
+			"status":  "deleted",
+			"message": "Job and its files were permanently deleted",
+		})
 	}
 }
 
