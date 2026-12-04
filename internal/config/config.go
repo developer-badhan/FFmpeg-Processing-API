@@ -60,22 +60,22 @@ type Config struct {
 	CleanupIntervalMinutes int
 
 	// R2 / S3 compatible storage configuration
-	R2Endpoint               string
-	R2AccessKeyID            string
-	R2SecretAccessKey        string
-	R2InputBucket           string
-	R2OutputBucket          string
-	OutputPrefix             string // prefix for output objects (e.g. "processed/")
+	R2Endpoint        string
+	R2AccessKeyID     string
+	R2SecretAccessKey string
+	R2InputBucket     string
+	R2OutputBucket    string
+	OutputPrefix      string // prefix for output objects (e.g. "processed/")
 
 	// Signing secrets
-	JobSigningSecret         string
-	CallbackSigningSecret    string
+	JobSigningSecret      string
+	CallbackSigningSecret string
 
 	// Worker / pipeline
-	MaxInputBytes          int64
-	TempRoot               string
-	CallbackHostAllowlist  string // comma-separated list of allowed callback hosts
-	QueueSize              int
+	MaxInputBytes         int64
+	TempRoot              string
+	CallbackHostAllowlist string // comma-separated list of allowed callback hosts
+	QueueSize             int
 }
 
 // Load reads configuration from the environment, applies defaults, validates
@@ -136,14 +136,14 @@ func Load() (*Config, error) {
 		OutputPrefix:      env("OUTPUT_PREFIX", "processed"),
 
 		// Signing secrets
-		JobSigningSecret:   env("JOB_SIGNING_SECRET", ""),
+		JobSigningSecret:      env("JOB_SIGNING_SECRET", ""),
 		CallbackSigningSecret: env("CALLBACK_SIGNING_SECRET", ""),
 
 		// Worker / pipeline
-		MaxInputBytes:          envInt64("MAX_INPUT_BYTES", 1073741824), // 1 GiB
-		TempRoot:               env("TEMP_ROOT", "/var/lib/ffmpeg-api/temp"),
-		CallbackHostAllowlist:  env("CALLBACK_HOST_ALLOWLIST", "localhost,127.0.0.1"),
-		QueueSize:              envInt("QUEUE_SIZE", 100),
+		MaxInputBytes:         envInt64("MAX_INPUT_BYTES", 1073741824), // 1 GiB
+		TempRoot:              env("TEMP_ROOT", env("TEMP_DIR", "/var/lib/ffmpeg-api/temp")),
+		CallbackHostAllowlist: env("CALLBACK_HOST_ALLOWLIST", "localhost,127.0.0.1"),
+		QueueSize:             envInt("QUEUE_SIZE", 100),
 	}
 
 	if err := c.Validate(); err != nil {
@@ -326,11 +326,16 @@ func envBool(key string, def bool) bool {
 	return b
 }
 
-// loadDotEnvLocal populates unset environment variables from .env.local when
-// present in the working directory so CLI commands (e.g. key create) match
-// scripts/dev.sh without requiring manual sourcing.
+// loadDotEnvLocal populates unset (or empty) environment variables from
+// .env.local when present in the working directory or an ancestor directory so
+// CLI commands (e.g. key create, migrate) match scripts/dev.sh without manual
+// sourcing.
 func loadDotEnvLocal() {
-	f, err := os.Open(".env.local")
+	path := findDotEnvLocal()
+	if path == "" {
+		return
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return
 	}
@@ -338,7 +343,7 @@ func loadDotEnvLocal() {
 
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		line := strings.TrimSpace(strings.TrimSuffix(scanner.Text(), "\r"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -351,13 +356,44 @@ func loadDotEnvLocal() {
 		if k == "" {
 			continue
 		}
-		if _, exists := os.LookupEnv(k); exists {
+		if existing, exists := os.LookupEnv(k); exists && existing != "" {
 			continue
 		}
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-			v = v[1 : len(v)-1]
-		}
+		v = parseDotEnvValue(v)
 		_ = os.Setenv(k, v)
 	}
+}
+
+func findDotEnvLocal() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ".env.local"
+	}
+	for {
+		candidate := filepath.Join(dir, ".env.local")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+func parseDotEnvValue(raw string) string {
+	v := strings.TrimSpace(raw)
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
+		q := v[0]
+		if end := strings.IndexByte(v[1:], q); end >= 0 {
+			return v[1 : 1+end]
+		}
+	}
+	if idx := strings.Index(v, " #"); idx >= 0 {
+		v = v[:idx]
+	} else if idx := strings.Index(v, "\t#"); idx >= 0 {
+		v = v[:idx]
+	}
+	return strings.TrimSpace(v)
 }
