@@ -44,7 +44,7 @@ func scanJob(row *sql.Row) (*domain.Job, error) {
 	var outputsStr sql.NullString
 
 	err := row.Scan(
-		&j.ID, &j.Operation, &j.Config, &j.InputBucket, &j.InputKey,
+		&j.ID, &j.APIKeyID, &j.Operation, &j.Config, &j.InputBucket, &j.InputKey,
 		&j.OutputPrefix, &j.CallbackURL, &j.CallbackID,
 		&status, &progress, &j.OptionsJSON,
 		&inputSize, &inputSHA, &inputDurationMS,
@@ -132,7 +132,7 @@ func (s *Jobs) Insert(ctx context.Context, j *domain.Job) error {
 			input_size, input_sha256, input_duration_ms,
 			probe_duration, probe_codec, probe_width, probe_height, probe_bitrate, probe_audio_streams,
 			outputs, created_at, expires_at, idempotency_key)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.ID, j.APIKeyID, j.Operation, j.Config, j.InputBucket, j.InputKey, j.OutputPrefix,
 		j.CallbackURL, j.CallbackID, string(domain.StatusQueued), j.Progress, j.OptionsJSON,
 		j.InputSize, j.InputSHA256, j.InputDurationMS,
@@ -188,27 +188,11 @@ func (s *Jobs) ClaimOne(ctx context.Context, workerID string) (*domain.Job, erro
 		LIMIT 1
 	)
 	AND status = 'queued'
-	RETURNING id, api_key_id, operation, config, input_bucket, input_key, output_prefix,
-		callback_url, callback_id, status, progress, options_json, input_size,
-		input_sha256, input_duration_ms,
-		probe_duration, probe_codec, probe_width, probe_height, probe_bitrate, probe_audio_streams,
-		outputs, error_code, error_message, exit_code, attempts`,
-		workerID, now,
+	RETURNING `+JobColumns,
+		workerID, now, now,
 	)
 
-	var j domain.Job
-	var sha sql.NullString
-	var duration sql.NullInt64
-	err = row.Scan(&j.ID, &j.Operation, &j.Config, &j.InputBucket, &j.InputKey,
-		&j.OutputPrefix, &j.CallbackURL, &j.CallbackID,
-		&j.Status, &j.Progress, &j.OptionsJSON,
-		&j.InputSize, &sha, &duration, &j.ProbeDuration, &j.ProbeCodec,
-		&j.ProbeWidth, &j.ProbeHeight, &j.ProbeBitRate, &j.ProbeAudioStreams,
-		&j.Outputs, &j.ErrorCode, &j.ErrorMessage, &j.ExitCode, &j.Attempts)
-	j.InputSHA256 = sha.String
-	if duration.Valid {
-		j.InputDurationMS = duration.Int64
-	}
+	j, err := scanJob(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := tx.Commit(); err != nil {
 			return nil, err
@@ -221,10 +205,7 @@ func (s *Jobs) ClaimOne(ctx context.Context, workerID string) (*domain.Job, erro
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	j.Status = domain.StatusProcessing
-	j.WorkerID = workerID
-	j.StartedAt, j.HeartbeatAt = now, now
-	return &j, nil
+	return j, nil
 }
 
 // UpdateProgress writes progress only from the owning worker.

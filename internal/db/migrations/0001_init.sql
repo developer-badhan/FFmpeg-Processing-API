@@ -49,9 +49,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     worker_id        TEXT,
     created_at       TEXT NOT NULL,
     started_at       TEXT,
+    heartbeat_at     TEXT,
     finished_at      TEXT,
     expires_at       TEXT NOT NULL,
-    files_deleted_at TEXT
+    files_deleted_at TEXT,
+    idempotency_key  TEXT
 );
 
 CREATE INDEX IF NOT EXISTS jobs_queue_idx
