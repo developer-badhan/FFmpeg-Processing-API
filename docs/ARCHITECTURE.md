@@ -5,9 +5,9 @@
 A standalone Go + FFmpeg + FFprobe + SQLite + Nginx + systemd media-processing API
 that implements the **R2-Async Pipeline** architecture. The service receives
 **signed job requests** from Laravel (shared hosting) over HTTPS, fetches the
-original media from Cloudflare R2 input bucket, processes it with FFmpeg, uploads
-processed outputs to a **separate R2 output prefix**, and sends a signed callback
-to Laravel when complete.
+original media from a **single Cloudflare R2 bucket** (under the `input/` prefix),
+processes it with FFmpeg, uploads processed outputs to the `output/` prefix in the
+**same bucket**, and sends a signed callback to Laravel when complete.
 
 The architecture follows a clean separation of concerns across packages, with
 the HTTP API, job queue, FFmpeg execution, and storage all clearly delimited.
@@ -56,8 +56,7 @@ flowchart TB
 
     subgraph DATA["Cloudflare R2 + Local"]
         DB[("SQLite<br/>api_keys + jobs")]
-        INP_BUCKET["R2 Input Bucket<br/>(private objects, client-origin)"]
-        OUT_BUCKET["R2 Output Bucket<br/>(processed/ prefix)]"
+        R2_BUCKET["R2 Bucket (single)<br/>input/ prefix (private, client-origin)<br/>output/ prefix (processed)]
         TEMP[("temp/<job_id>/ on VPS)"]
     end
 
@@ -76,12 +75,12 @@ flowchart TB
     PROBE --> FFPROBE
     WORKER --> FFMPEG
     FFMPEG --> FFBIN
-    WORKER -->|"download from R2"| INP_BUCKET
-    WORKER -->|"upload to R2"| OUT_BUCKET
+    WORKER -->|"download from R2 (input/ prefix)"| R2_BUCKET
+    WORKER -->|"upload to R2 (output/ prefix)"| R2_BUCKET
     WORKER -->|"status, progress, error"| DB
     WORKER -->|"signaled callback"| NOTIFY
     NOTIFY -->|"POST signed callback"| LARAVEL
-    CLEAN -->|"delete expired"| OUT_BUCKET
+    CLEAN -->|"delete expired"| R2_BUCKET
     CLEAN -->|"delete expired rows"| DB
     CLEAN -->|"sweep orphan temp"| TEMP
 ```
@@ -96,7 +95,7 @@ flowchart TB
 | **Worker pool** | Bounded concurrency (default 2); pulls from channel backed by job store; runs one FFmpeg/FFprobe pipeline per job |
 | **FFprobe wrapper** | Extracts duration, streams, codecs, dimensions, sample rate, channels |
 | **FFmpeg runner** | Executes allowlisted argv arrays with timeout (`JOB_TIMEOUT`), process-group cleanup, stderr capture, progress parsing |
-| **R2 Storage layer** | S3-compatible client (aws-sdk-go-v2 with custom endpoint); streams download from R2 input; uploads outputs to separate prefix; computes SHA-256 and size; transient retry with exponential backoff + jitter |
+| **R2 Storage layer** | S3-compatible client (aws-sdk-go-v2 with custom endpoint); streams download from the `input/` prefix; uploads outputs to the `output/` prefix in the same bucket; computes SHA-256 and size; transient retry with exponential backoff + jitter |
 | **Notifier** | After completion/failure: POST signed callback to Laravel; retry with exponential backoff (1s, 5s, 30s, 2m, 10m, max 6 attempts); treat 2xx as success; flag `callback_failed` if all attempts fail; allows callback identifier resolution through allowlist map |
 | **Cleanup ticker** | Deletes expired outputs and old rows; sweeps orphan temp directories older than configured age |
 | **Nginx** | TLS termination, body/rate/connection limits, reverse proxy to Go binary (`127.0.0.1:8080`) |
@@ -116,7 +115,7 @@ flowchart TB
 
 1. **Request-driven (not upload-driven)**: Laravel uploads to R2 first; Go API fetches from R2 via signed URLs. No multipart upload to the API.
 2. **HMAC-SHA256 signing both directions**: Laravel→Go (`JOB_SIGNING_SECRET`) and Go→Laravel (`CALLBACK_SIGNING_SECRET`). Includes timestamp replay protection (5-minute window).
-3. **Separate output prefix**: All processed outputs go to `OUTPUT_PREFIX/{job_id}/...` — never overwrite the input key or prefix.
+3. **One bucket, two prefixes**: All objects live in a single R2 bucket. Inputs are read from the `INPUT_PREFIX` (default `input/`) and all processed outputs go to `OUTPUT_PREFIX/{job_id}/...` (default `output/`) — never overwrite the input key or prefix.
 4. **Bounded worker pool**: Default `WORKER_CONCURRENCY=2`; jobs pulled from buffered channel backed by job store; no long-running requests.
 5. **No arbitrary FFmpeg execution**: Clients choose a named profile and validated typed option set only; no user-controlled flags, filter graphs, or output paths.
 6. **No shell execution**: Every FFmpeg/FFprobe call uses `exec.CommandContext` with argv slices only.
@@ -164,30 +163,29 @@ sequenceDiagram
     participant L as Laravel (shared hosting)
     participant G as Go API (VPS)
     participant W as Worker
-    participant R2i as R2 Input Bucket
-    participant R2o as R2 Output Bucket
+    participant R2 as R2 Bucket (input/ + output/)
     participant D as SQLite
     participant C as Callback (Laravel)
 
-    L->>R2i: Upload original (outside this repo)
+    L->>R2: Upload original to input/ prefix (outside this repo)
     L->>G: POST /v1/jobs (signed: X-Signature, X-Timestamp, JSON body)
     G->>G: Verify HMAC-SHA256 signature, replay protection (5 min)
-    G->>D: INSERT job (status=queued, operation, input_bucket, input_key, config)
+    G->>D: INSERT job (status=queued, operation, bucket, input_prefix, input_key, config)
     G->>G: Enqueue job (channel push)
     W->>D: Claim job (transaction)
-    W->>R2i: HeadObject + download to temp/<job_id>/ (stream, verify size)
+    W->>R2: HeadObject + download from input/ to temp/<job_id>/ (stream, verify size)
     W->>D: Update status=downloading
     W->>D: FFprobe -v error -print_format json -show_format -show_streams
     W->>D: Update status=probing, store probe metadata (duration, codec, resolution, bitrate, audio streams)
     W->>F: exec.CommandContext FFmpeg (argv-only, whitelisted operation, timeout)
     F->>W: progress on stdout, errors on stderr
     W->>D: Update progress + heartbeat
-    W->>R2o: Upload every output to OUTPUT_PREFIX/{job_id}/... (SHA-256, size, Content-Type, retry)
+    W->>R2: Upload every output to output/{job_id}/... in the same bucket (SHA-256, size, Content-Type, retry)
     W->>D: Update status=uploading
-    W->>C: POST signed callback ({job_id, status, outputs:[{key,size_bytes,content_type,checksum_sha256}], probe:{...}, error:{code,message}|null, timings)
+    W->>C: POST signed callback ({job_id, status, outputs:[{key,size_bytes,content_type,checksum_sha256}], probe:{...}, error:{code,message}|null, timings})
     W->>W: Retry callback with exponential backoff (1s, 5s, 30s, 2m, 10m, max 6 attempts)
     C->>L: Laravel stores output keys/URLs, updates media records, makes processed media available
-    L->>R2o: Fetch processed file via presigned download URL
+    L->>R2: Fetch processed file from output/ via presigned download URL
     W->>D: Cleanup temp/<job_id>/ (defer, error, panic, context cancellation)
     W->>D: Mark job completed or failed
 ```
@@ -200,21 +198,20 @@ sequenceDiagram
     participant G as Go API
     participant W as Worker
     participant D as SQLite
-    participant R2i as R2 Input
-    participant R2o as R2 Output
+    participant R2 as R2 Bucket (input/ + output/)
 
-    L->>R2i: Upload original media (outside this repo)
+    L->>R2: Upload original media to input/ prefix (outside this repo)
     L->>G: POST /v1/jobs (multipart/form-data NOT used; signed JSON body)
     G->>G: Verify HMAC signature, validate payload, persist job to SQLite
     G->>G: Enqueue job (channel push); return 202 Accepted
     W->>D: Claim job atomically (status=queued→downloading)
-    W->>R2i: Download original from R2 to temp/<job_id>/ (stream, size verification)
+    W->>R2: Download original from input/ to temp/<job_id>/ (stream, size verification)
     W->>D: Status=probing; store probe metadata
     W->>F: FFmpeg argv-only run with timeout
     F->>W: progress/stderr
     W->>D: Update progress/heartbeat
     F->>W: exit 0
-    W->>R2o: Upload outputs to OUTPUT_PREFIX/{job_id}/... (SHA-256, size, Content-Type)
+    W->>R2: Upload outputs to output/{job_id}/... in the same bucket (SHA-256, size, Content-Type)
     W->>D: Status=completed; outputs=[{key,size_bytes,content_type,checksum_sha256}]; probe metadata
     W->>C: POST signed callback; retry with backoff on failure
     C->>L: Laravel stores output info, updates media records
@@ -286,13 +283,13 @@ Rules:
 
 | Step | Description |
 |------|-------------|
-| 1. Upload (Laravel) | Original media uploaded to R2 input bucket (outside this repo). |
+| 1. Upload (Laravel) | Original media uploaded to the `input/` prefix of the R2 bucket (outside this repo). |
 | 2. Create job | Laravel POSTs to Go API a signed JSON payload with: job_id, r2_bucket, r2_object_key, operation, config, callback_url_or_id. Verified via HMAC-SHA256. API returns 202 immediately. |
 | 3. Accept job | API validates signature, persists job to SQLite, returns 202 with `{job_id, status:"queued", operation, status_url}`. |
-| 4. Download | Worker downloads original from R2 input bucket to per-job temp dir (stream, size verification). |
+| 4. Download | Worker downloads original from the `input/` prefix of the R2 bucket to per-job temp dir (stream, size verification). |
 | 5. Inspect | FFprobe extracts duration, codec, resolution, bitrate, audio streams; stored in job row. Reject corrupt/unusable media with code `unsupported_media`. |
 | 6. Process | FFmpeg runs for the whitelisted operation (convert, extract-audio, thumbnail, split). argv-only; timeout `JOB_TIMEOUT`; progress parsed; partial outputs cleaned on failure. |
-| 7. Upload | Every output uploaded to R2 output bucket under `OUTPUT_PREFIX/{job_id}/...`. SHA-256 checksum, size, Content-Type computed; transient errors retried with exponential backoff + jitter. Never overwrite input key. |
+| 7. Upload | Every output uploaded to the `output/` prefix of the same R2 bucket under `OUTPUT_PREFIX/{job_id}/...`. SHA-256 checksum, size, Content-Type computed; transient errors retried with exponential backoff + jitter. Never overwrite input key. |
 | 8. Notify | Signed callback posted to Laravel callback URL (or resolved through allowlist map). Retry with exponential backoff (1s, 5s, 30s, 2m, 10m, max 6 attempts). 2xx = success; all failures flag `callback_failed` so polling still works. |
 | 9. Update (Laravel) | Laravel stores output info (keys, sizes, checksums, MIME types), updates media records, makes processed media available via presigned download URLs. |
 | 10. Cleanup | Temp directory removed on success and on failure. All temp files deleted. SQLite row may be retained per retention policy or deleted by cleanup ticker. |
@@ -304,7 +301,7 @@ Rules:
 - **Separate output prefix**: All processed outputs go to `OUTPUT_PREFIX/{job_id}/...` — never overwrite input.
 - **Status machine**: Valid transitions only; `queued→downloading→probing→processing→uploading→completed|failed`.
 - **Notifier**: Signed callback with exponential backoff retry; `callback_failed` flag if all attempts fail.
-- **R2 integration**: S3-compatible client; input as private objects; output to separate bucket/prefix.
+- **R2 integration**: S3-compatible client; a single bucket with `input/` (private objects) and `output/` (processed) prefixes.
 - **Worker pool**: Bounded concurrency (default 2); channel-backed; no long-running HTTP requests.
 - **Temp file management**: `os.MkdirTemp` with 0700 permissions; always removed with defer including on error/panic/cancellation.
 

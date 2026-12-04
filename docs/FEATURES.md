@@ -59,7 +59,7 @@ Features marked `[x]` are implemented and tested; features marked `[ ]` are post
 | Per-job timeout | `[x]` | `JOB_TIMEOUT` (per-operation: video/audio/thumbnail/split); `context.WithTimeout`. |
 | Progress parsing | `[x]` | `-progress pipe:1 -nostats` stdout scanner; update DB at most 1/s; percentage based on `-progress` `out_time_ms`. |
 | Temp local storage | `[x]` | `os.MkdirTemp` under `TEMP_ROOT`; permissions 0700; always removed with defer including on error, panic recovery, context cancellation. |
-| R2 download | `[x]` | HeadObject + signed URL download from R2 input bucket; stream to disk; size verification. |
+| R2 download | `[x]` | HeadObject + signed URL download from the `input/` prefix of the R2 bucket; stream to disk; size verification. |
 | R2 upload | `[x]` | Upload to `OUTPUT_PREFIX/{job_id}/...`; SHA-256 checksum, size, Content-Type; transient retry with exponential backoff + jitter. |
 | Only retry transient errors | `[x]` | Network errors, R2 5xx; never retry deterministic failures (bad media, invalid config). |
 | FFmpeg process group kill | `[x]` | `setProcessGroup`/`cancelGroup`/`killGroup`; no orphaned processes. |
@@ -151,13 +151,13 @@ Features marked `[x]` are implemented and tested; features marked `[ ]` are post
 
 | Step | Description |
 |------|-------------|
-| 1. Upload (Laravel) | Original media uploaded to R2 input bucket (outside this repo). |
+| 1. Upload (Laravel) | Original media uploaded to the `input/` prefix of the R2 bucket (outside this repo). |
 | 2. Create job | Laravel POSTs to Go API a signed JSON payload with `job_id`, `r2_bucket`, `r2_object_key`, `operation`, `config`, `callback_url_or_id`. Verified via HMAC-SHA256. API returns 202 immediately. |
 | 3. Accept job | API validates signature, persists job to SQLite, returns 202 with `{job_id, status:"queued", operation, status_url}`. |
-| 4. Download | Worker downloads original from R2 input bucket to per-job temp dir (stream, size verification). |
+| 4. Download | Worker downloads original from the `input/` prefix of the R2 bucket to per-job temp dir (stream, size verification). |
 | 5. Inspect | FFprobe extracts duration, codec, resolution, bitrate, audio streams; stored in job row. Reject corrupt/unusable media. |
 | 6. Process | FFmpeg runs for the whitelisted operation (convert, extract-audio, thumbnail, split). argv-only; timeout `JOB_TIMEOUT`; progress parsed; partial outputs cleaned on failure. |
-| 7. Upload | Every output uploaded to R2 output bucket under `OUTPUT_PREFIX/{job_id}/...`. SHA-256 checksum, size, Content-Type computed; transient errors retried with exponential backoff + jitter. Never overwrite input key. |
+| 7. Upload | Every output uploaded to the `output/` prefix of the same R2 bucket under `OUTPUT_PREFIX/{job_id}/...`. SHA-256 checksum, size, Content-Type computed; transient errors retried with exponential backoff + jitter. Never overwrite input key. |
 | 8. Notify | Signed callback posted to Laravel callback URL (or resolved through allowlist map). Retry with exponential backoff (1s, 5s, 30s, 2m, 10m, max 6 attempts). 2xx = success; all failures flag `callback_failed` so polling still works. |
 | 9. Update (Laravel) | Laravel stores output info (keys, sizes, checksums, MIME types), updates media records, makes processed media available via presigned download URLs. |
 | 10. Cleanup | Temp directory removed on success and on failure. All temp files deleted. SQLite row retained per retention policy or deleted by cleanup ticker. |
@@ -169,7 +169,7 @@ Features marked `[x]` are implemented and tested; features marked `[ ]` are post
 - **Separate output prefix**: All processed outputs go to `OUTPUT_PREFIX/{job_id}/...` — never overwrite input.
 - **Status machine**: Valid transitions only; `queued→downloading→probing→processing→uploading→completed|failed`.
 - **Notifier**: Signed callback with exponential backoff retry; `callback_failed` flag if all attempts fail.
-- **R2 integration**: S3-compatible client; input as private objects; output to separate bucket/prefix.
+- **R2 integration**: S3-compatible client; a single bucket with `input/` (private objects) and `output/` (processed) prefixes.
 - **Worker pool**: Bounded concurrency (default 2); channel-backed; no long-running HTTP requests.
 - **Temp file management**: `os.MkdirTemp` with 0700 permissions; always removed with defer including on error/panic/cancellation.
 

@@ -6,9 +6,9 @@ Postman, curl).
 
 The API now implements the **R2-Async Pipeline** architecture: Laravel (shared
 hosting) uploads media to Cloudflare R2, then calls the Go API over HTTPS with a
-signed job payload. The Go API fetches the original from R2, processes it with
-FFmpeg, uploads outputs to a separate R2 output prefix, and sends a signed
-callback to Laravel when complete.
+signed job payload. The Go API fetches the original from the `input/` prefix of a
+single R2 bucket, processes it with FFmpeg, uploads outputs to the `output/` prefix
+of the same bucket, and sends a signed callback to Laravel when complete.
 
 ## Local development workflow (WSL2 Ubuntu + Postman)
 
@@ -236,7 +236,7 @@ This builds `CGO_ENABLED=0` and installs the static binary to
 
 ```bash
 cp deploy/ffmpeg-api.env.example /etc/ffmpeg-api/ffmpeg-api.env
-# Edit as needed (HTTP_ADDR, directories, limits, R2_ENDPOINT, R2_INPUT_BUCKET, R2_OUTPUT_BUCKET, OUTPUT_PREFIX, JOB_SIGNING_SECRET, CALLBACK_SIGNING_SECRET)
+# Edit as needed (HTTP_ADDR, directories, limits, R2_ENDPOINT, R2_BUCKET, INPUT_PREFIX, OUTPUT_PREFIX, JOB_SIGNING_SECRET, CALLBACK_SIGNING_SECRET)
 ```
 
 Key new env vars for the R2-async pipeline:
@@ -244,8 +244,9 @@ Key new env vars for the R2-async pipeline:
 - `R2_ENDPOINT` — e.g., `https://r2.cloudflarestorage.com`
 - `R2_ACCESS_KEY_ID` — Cloudflare R2 account ID
 - `R2_SECRET_ACCESS_KEY` — Cloudflare R2 secret key
-- `R2_INPUT_BUCKET` — bucket name for original media (private objects)
-- `R2_OUTPUT_BUCKET` — bucket name for processed outputs
+- `R2_BUCKET` — single bucket name holding all objects
+- `INPUT_PREFIX` — folder prefix for original media (private objects), e.g. `input`
+- `OUTPUT_PREFIX` — folder prefix for processed outputs, e.g. `output`
 - `OUTPUT_PREFIX` — prefix for output objects, e.g., `processed/`
 - `JOB_SIGNING_SECRET` — secret for HMAC-signing job requests from Laravel; generate with `openssl rand -hex 32`
 - `CALLBACK_SIGNING_SECRET` — separate secret for Go→Laravel callbacks; generate with `openssl rand -hex 32`
@@ -347,7 +348,7 @@ final class FfmpegApiClient
         // a. Compute HMAC signature (client side)
         $body = json_encode([
             'job_id' => unique_id(),
-            'r2_bucket' => env('R2_INPUT_BUCKET'),
+            'r2_bucket' => env('R2_BUCKET'),
             'r2_object_key' => basename($path),
             'operation' => $profile,
             'config' => $options,
@@ -608,7 +609,7 @@ had their heartbeat stall for >120 seconds without exceeding `JOB_MAX_ATTEMPTS`.
 
 The cleanup ticker runs every `CLEANUP_INTERVAL_MINUTES` (default 10) and performs:
 
-1. **Expired outputs** — terminal jobs with `expires_at < now` → delete from R2 output bucket,
+1. **Expired outputs** — terminal jobs with `expires_at < now` → delete from the `output/` prefix of the R2 bucket,
    clear output fields, set `files_deleted_at`.
 2. **Old rows** — terminal jobs with `finished_at < now - JOB_ROW_RETENTION_DAYS` → delete row
    (output files should already be gone).
@@ -646,13 +647,13 @@ Keep the previous binary as `ffmpeg-api.prev` for rollback.
 
 | Step | Description |
 |------|-------------|
-| 1. Upload (Laravel) | Original media uploaded to R2 input bucket (outside this repo). |
+| 1. Upload (Laravel) | Original media uploaded to the `input/` prefix of the R2 bucket (outside this repo). |
 | 2. Create job | Laravel POSTs to Go API a signed JSON payload with `job_id`, `r2_bucket`, `r2_object_key`, `operation`, `config`, `callback_url_or_id`. Verified via HMAC-SHA256. API returns 202 immediately. |
 | 3. Accept job | API validates signature, persists job to SQLite, returns 202 with `{job_id, status:"queued", operation, status_url}`. |
-| 4. Download | Worker downloads original from R2 input bucket to per-job temp dir (stream, size verification). |
+| 4. Download | Worker downloads original from the `input/` prefix of the R2 bucket to per-job temp dir (stream, size verification). |
 | 5. Inspect | FFprobe extracts duration, codec, resolution, bitrate, audio streams; stored in job row. Reject corrupt/unusable media. |
 | 6. Process | FFmpeg runs for the whitelisted operation (convert, extract-audio, thumbnail, split). argv-only; timeout `JOB_TIMEOUT`; progress parsed; partial outputs cleaned on failure. |
-| 7. Upload | Every output uploaded to R2 output bucket under `OUTPUT_PREFIX/{job_id}/...`. SHA-256 checksum, size, Content-Type computed; transient errors retried with exponential backoff + jitter. Never overwrite input key. |
+| 7. Upload | Every output uploaded to the `output/` prefix of the same R2 bucket under `OUTPUT_PREFIX/{job_id}/...`. SHA-256 checksum, size, Content-Type computed; transient errors retried with exponential backoff + jitter. Never overwrite input key. |
 | 8. Notify | Signed callback posted to Laravel callback URL (or resolved through allowlist map). Retry with exponential backoff (1s, 5s, 30s, 2m, 10m, max 6 attempts). 2xx = success; all failures flag `callback_failed` so polling still works. |
 | 9. Update (Laravel) | Laravel stores output info (keys, sizes, checksums, MIME types), updates media records, makes processed media available via presigned download URLs. |
 | 10. Cleanup | Temp directory removed on success and on failure. All temp files deleted. SQLite row retained per retention policy or deleted by cleanup ticker. |

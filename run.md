@@ -80,12 +80,14 @@ OUTPUT_DIR=./var/outputs
 TEMP_DIR=./var/temp
 TEMP_ROOT=./var/temp
 
-# Leave R2_* blank for local file processing mode
+# Leave R2_* blank for local file processing mode.
+# A single bucket holds everything; inputs live under INPUT_PREFIX and outputs under OUTPUT_PREFIX.
 R2_ENDPOINT=
 R2_ACCESS_KEY_ID=
 R2_SECRET_ACCESS_KEY=
-R2_INPUT_BUCKET=
-R2_OUTPUT_BUCKET=
+R2_BUCKET=
+INPUT_PREFIX=input
+OUTPUT_PREFIX=output
 
 # Paste generated 64-char hex secrets here:
 JOB_SIGNING_SECRET=<your-hex-secret>
