@@ -24,6 +24,7 @@ type App struct {
 	Keys      *auth.Store
 	Limiter   *auth.Limiter
 	Storage   *storage.Storage
+	Store     storage.ObjectStore
 	Jobs      *db.Jobs
 	Manager   *jobs.Manager
 	UploadSem chan struct{}

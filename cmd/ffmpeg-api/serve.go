@@ -50,10 +50,15 @@ func runServe(args []string) error {
 	}
 
 	limiter := auth.NewLimiter()
+	store, err := storage.NewObjectStore(cfg, logger)
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
 	app := &api.App{
 		Config: cfg, Logger: logger, StartedAt: time.Now(),
 		DB: database, Keys: auth.NewStore(database), Limiter: limiter,
 		Storage:   storage.New(cfg),
+		Store:     store,
 		Jobs:      db.NewJobs(database),
 		UploadSem: make(chan struct{}, cfg.MaxConcurrentUploads),
 	}
@@ -61,7 +66,7 @@ func runServe(args []string) error {
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	defer workerCancel()
 	if !*noWorker {
-		app.Manager = jobs.NewManager(cfg, logger, app.Jobs, jobs.NewRegistry())
+		app.Manager = jobs.NewManager(cfg, logger, app.Jobs, jobs.NewRegistry(), store)
 		app.Manager.Start(workerCtx)
 	}
 
@@ -78,7 +83,7 @@ func runServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go limiter.StartJanitor(ctx)
-	go storage.NewCleanup(cfg, app.Jobs, logger).StartTicker(ctx)
+	go storage.NewCleanup(cfg, app.Jobs, logger, store).StartTicker(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {

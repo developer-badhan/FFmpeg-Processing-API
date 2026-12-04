@@ -12,6 +12,7 @@ import (
 	"github.com/developer-badhan/ffmpeg-api/internal/db"
 	"github.com/developer-badhan/ffmpeg-api/internal/jobs"
 	"github.com/developer-badhan/ffmpeg-api/internal/logging"
+	"github.com/developer-badhan/ffmpeg-api/internal/storage"
 	"github.com/developer-badhan/ffmpeg-api/internal/version"
 )
 
@@ -39,7 +40,11 @@ func runWorker(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	manager := jobs.NewManager(cfg, logger, db.NewJobs(database), jobs.NewRegistry())
+	store, err := storage.NewObjectStore(cfg, logger)
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	manager := jobs.NewManager(cfg, logger, db.NewJobs(database), jobs.NewRegistry(), store)
 	logger.Info("starting", "command", "worker", "version", version.String())
 	manager.Start(ctx)
 
