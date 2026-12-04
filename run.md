@@ -1,306 +1,449 @@
-# Running the FFmpeg Processing API Locally
+# Local Development & Testing Guide
 
-This document explains how to run the application locally, install dependencies,
-and test it via Postman or curl.
+This beginner-friendly guide walks you through **every step** to set up, run, and test the **FFmpeg Processing API** locally using **Postman**, **`curl`**, and the sample files in **`testdata/`**.
 
-## Prerequisites
+> For production VPS deployment using a compiled binary, see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
-### Ubuntu (WSL2 or native)
+---
+
+## 1. Prerequisites
+
+### Ubuntu / WSL2 (Recommended)
+
+Open your Ubuntu or WSL2 terminal and install the required tools:
 
 ```bash
-# Install FFmpeg
 sudo apt update
-sudo apt install -y ffmpeg sqlite3 curl git make
+sudo apt install -y ffmpeg curl git make openssl python3
+```
 
-# Install Go 1.23+ from official tarball
+Install **Go 1.23+** (example: `1.26.5`) from the official tarball:
+
+```bash
 GO_VERSION=1.26.5
 curl -LO "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"
 sudo rm -rf /usr/local/go
 sudo tar -C /usr/local -xzf "go${GO_VERSION}.linux-amd64.tar.gz"
+rm "go${GO_VERSION}.linux-amd64.tar.gz"
 echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
 source ~/.bashrc
+```
+
+Verify both Go and FFmpeg work:
+
+```bash
 go version
-
-# Verify FFmpeg
-ffmpeg -version | head -1
+ffmpeg -version | head -n 1
+ffprobe -version | head -n 1
 ```
 
-### Windows
+### Windows (for Postman)
 
-1. Install [FFmpeg for Windows](https://ffmpeg.org/download.html) and add `bin` to PATH
-2. Install [Go](https://go.dev/dl/) 1.23+ and add `bin` to PATH
-3. Install [Postman for Windows](https://www.postman.com/downloads/)
+1. Download and install **Postman** from https://www.postman.com/downloads/
+2. (If running the Go server in WSL2) Postman on Windows can call `http://127.0.0.1:8080` directly, or `http://<wsl-ip>:8080` (see Section 5.1 if `127.0.0.1` doesn't connect).
 
-### Postman (any OS)
+---
 
-1. Download and install Postman from https://www.postman.com/downloads/
-2. Import the collection (see Postman usage below)
-3. Create an environment with the required variables
+## 2. Clone & Configure the Project
 
-## Local Development Setup
-
-### 1. Clone and configure
+### Step 1: Clone the repository
 
 ```bash
-# Clone the repository
-git clone <repo-url> ffmpeg-processing-api
-cd ffmpeg-processing-api
+git clone https://github.com/developer-badhan/FFmpeg-Processing-API.git
+cd FFmpeg-Processing-API
+```
 
-# Copy config and create directories
+### Step 2: Create your local `.env.local` file
+
+Copy the template:
+
+```bash
 cp .env.example .env.local
-mkdir -p var/database var/uploads var/outputs var/temp
-chmod +x scripts/dev.sh
 ```
 
-### 2. Edit `.env.local`
+Generate two random secrets (you only need this once, for testing `POST /v1/jobs` HMAC signing):
 
 ```bash
-# Required for the signed job API (Stages 2+):
-# Generate secrets with: openssl rand -hex 32
-JOB_SIGNING_SECRET=
-CALLBACK_SIGNING_SECRET=
-
-# R2 configuration (for local development, use MinIO or the included mock)
-R2_ENDPOINT=http://localhost:9000
-R2_ACCESS_KEY_ID=minio
-R2_SECRET_ACCESS_KEY=minio123
-R2_INPUT_BUCKET=incoming
-R2_OUTPUT_BUCKET=processed
-OUTPUT_PREFIX=processed
-
-# Optional overrides
-WORKER_CONCURRENCY=2
-MAX_INPUT_BYTES=1073741824   # 1 GiB
-TEMP_ROOT=/var/lib/ffmpeg-api/temp
-CALLBACK_HOST_ALLOWLIST=localhost,127.0.0.1
-QUEUE_SIZE=100
+openssl rand -hex 32
 ```
 
-### 3. Start the API
+Open `.env.local` and paste a hex string into `JOB_SIGNING_SECRET` and `CALLBACK_SIGNING_SECRET`:
+
+```ini
+APP_ENV=development
+HTTP_ADDR=0.0.0.0:8080
+PUBLIC_BASE_URL=http://127.0.0.1:8080
+
+DATABASE_PATH=./var/database/ffmpeg.db
+UPLOAD_DIR=./var/uploads
+OUTPUT_DIR=./var/outputs
+TEMP_DIR=./var/temp
+TEMP_ROOT=./var/temp
+
+# Leave R2_* blank for local file processing mode
+R2_ENDPOINT=
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+R2_INPUT_BUCKET=
+R2_OUTPUT_BUCKET=
+
+# Paste generated 64-char hex secrets here:
+JOB_SIGNING_SECRET=<your-hex-secret>
+CALLBACK_SIGNING_SECRET=<your-hex-secret>
+```
+
+> **Tip:** Leaving `R2_*` blank enables **local-file mode**, which is everything you need to test media probing, conversion, compression, thumbnails, trimming, downloads, and deletion locally!
+
+### Step 3: Generate local test media files (`testdata/`)
+
+Run the fixture generator so all test files exist in `testdata/`:
+
+```bash
+make fixtures
+# or: ./scripts/gen-fixtures.sh
+```
+
+Verify `testdata/` now contains these 5 files:
+
+| File | Description | Used to test |
+|---|---|---|
+| `testdata/sample.mp4` | 6s 1280×720 H.264 + AAC video | `probe`, `video.compress`, `video.trim`, `smoke.sh` |
+| `testdata/sample-video.mp4` | 4s 640×360 H.264 video (no audio) | `thumbnail` extraction |
+| `testdata/sample.flac` | 4s lossless FLAC audio | `audio.convert` (e.g. FLAC → MP3) |
+| `testdata/sample.mp3` | 8s MP3 audio | `probe`, `audio.convert` (e.g. MP3 → WAV/OGG) |
+| `testdata/corrupt.bin` | 1 KB random bytes | Error handling (`415 unsupported_media`) |
+
+---
+
+## 3. Start the Local Server & Get Your API Key
+
+### Step 1: Start the API server
 
 ```bash
 ./scripts/dev.sh
+# or: make run
 ```
 
-This sources `.env.local`, creates the directory tree, runs migrations, and starts
-the API + in-process worker.
+What `./scripts/dev.sh` automatically does for you:
+1. Loads `.env.local` safely (no manual `source` needed).
+2. Creates `./var/database`, `./var/uploads`, `./var/outputs`, and `./var/temp`.
+3. Runs idempotent SQLite migrations (`./var/database/ffmpeg.db`).
+4. Checks if any API keys exist yet — **if this is your first run, it automatically creates a `dev` key and prints it once!**
+5. Starts the HTTP API and background worker on `0.0.0.0:8080`.
 
-You should see output like:
-```
-INFO starting command serve version "0.1.0" addr "127.0.0.1:8080" env "development" no_worker "false"
-INFO http_listening addr "127.0.0.1:8080"
+Look for lines like this in the terminal:
+
+```text
+==> Running database migrations (./var/database/ffmpeg.db)...
+migrations applied
+==> Checking API keys...
+Created API key "dev" (prefix ffk_ab12cd34)
+Key (shown once; store it now): ffk_1234567890abcdef...
+...
+time=... level=INFO msg=http_listening addr=0.0.0.0:8080
 ```
 
-### 3. Verify the service is running
+> **Keep this terminal tab open!** The server stays running here. Open a **second terminal tab** for running `make key`, `curl`, or `./scripts/smoke.sh`.
+
+### Step 2: Create another API key (if you already had keys or lost your old one)
+
+Remember: the full `ffk_...` key is **only shown once** when created (the database stores only a SHA-256 hash). If you don't have your key saved, open a second terminal in the project folder and generate a fresh one anytime:
 
 ```bash
-# Health check (public endpoint, no auth)
+make key
+# or with custom name/rate limit:
+go run ./cmd/ffmpeg-api key create --name postman --rate-limit 600 --max-concurrent 2
+```
+
+Copy the entire `ffk_...` string (from `ffk_` to the end, **no spaces, no quotes**).
+
+### Step 3: Quick health check (before opening Postman)
+
+In your second terminal:
+
+```bash
 curl -fsS http://127.0.0.1:8080/healthz
-# {"status":"ok","version":"...","uptime_seconds":2}
-
-# Readiness check (public endpoint, no auth)
 curl -fsS http://127.0.0.1:8080/readyz
-# {"status":"ready","checks":{"database":"ok","ffmpeg":"ok","ffprobe":"ok","disk":"ok"}}
 ```
 
-## Testing via Postman
+Both should return `{"success":true,...}`. You can also run `make doctor` to verify FFmpeg, encoders, directories, and SQLite.
 
-### 1. Create a Postman environment
+---
 
-1. Open Postman and click the "Environment" dropdown
-2. Click "Manage Environments" → "Add"
-3. Name: `ffmpeg-local`
-4. Add the following variables:
+## 4. Testing Locally with Postman (Step-by-Step)
 
-| Variable | Value |
-|---|---|
-| `baseUrl` | `http://127.0.0.1:8080` |
-| `apiKey` | `<your-key-here>` (shown once when creating a key) |
-| `jobId` | `` (empty, set by create request) |
+### Step 4.1: Create a Postman Environment
 
-### 2. Postman collection requests
+1. Open **Postman**.
+2. In the left sidebar, click **Environments** → **+** (Create Environment).
+3. Name it **`ffmpeg-local`**.
+4. Add these 3 variables:
 
-The collection is at `postman/FFmpeg API.postman_collection.json` (import it first).
+| Variable | Type | Initial / Current Value | Notes |
+|---|---|---|---|
+| `baseUrl` | default | `http://127.0.0.1:8080` | See WSL2 tip below if this doesn't connect |
+| `apiKey` | secret | `ffk_...` (your copied key) | Paste exact key with **no quotes or spaces** |
+| `jobId` | default | *(leave empty)* | Filled automatically after creating a job |
 
-| # | Method | URL | Headers | Body | Description |
-|---|---|---|---|---|---|
-| 1 | GET | `{{baseUrl}}/healthz` | None | None | Liveness probe |
-| 2 | GET | `{{baseUrl}}/readyz` | None | None | Readiness probe |
-| 3 | POST | `{{baseUrl}}/api/v1/probe` | `Authorization: Bearer {{apiKey}}` | `form-data`: `file` (select `testdata/sample.mp4`) | Extract metadata; no job created |
-| 4 | POST | `{{baseUrl}}/v1/jobs` | `Authorization: Bearer {{apiKey}}` <br> `X-Signature: {{signature}}` <br> `X-Timestamp: {{timestamp}}` | `raw`: JSON with `job_id`, `r2_bucket`, `r2_object_key`, `operation`, `config`, `callback_url_or_id` | **Signed job creation** → returns `202` |
-| 5 | GET | `{{baseUrl}}/v1/jobs/{{jobId}}` | `Authorization: Bearer {{apiKey}}` | None | Poll job status |
-| 6 | GET | `{{baseUrl}}/v1/jobs/{{jobId}}/download` | `Authorization: Bearer {{apiKey}}` | None | Download output |
-| 7 | DELETE | `{{baseUrl}}/v1/jobs/{{jobId}}` | `Authorization: Bearer {{apiKey}}` | None | Cancel/delete job |
+5. Click **Save**, and **select `ffmpeg-local`** in the top-right Environment dropdown!
 
-### 3. Computing the HMAC signature (client side)
+> **WSL2 Connection Tip:** If Postman on Windows cannot reach `http://127.0.0.1:8080`, run `hostname -I` in WSL2 to get your WSL IP (e.g. `172.25.x.x`), and set `baseUrl` to `http://<wsl-ip>:8080`.
 
-**Python example** (save as `sign_job.py`):
+---
 
-```python
-import hmac, hashlib, time, json, requests
+### Step 4.2: Request 1 — Health & Readiness Check (No Auth)
 
-secret = b"YOUR_JOB_SIGNING_SECRET"
-payload = {
-    "job_id": "job-abc123",
-    "r2_bucket": "my-bucket",
-    "r2_object_key": "input-videos/sample.mp4",
-    "operation": "video.compress",
-    "config": {"codec": "h264", "crf": 28, "resolution": "480p"},
-    "callback_url_or_id": "https://example.com/api/callback"
-}
-body = json.dumps(payload, separators=(',', ':')).encode()
-ts = int(time.time())
-signature = hmac.new(secret, f"{ts}.{body}".encode(), hashlib.sha256).hexdigest()
+1. Click **New** → **HTTP**.
+2. Method: **`GET`** | URL: **`{{baseUrl}}/healthz`**
+3. Click **Send**.
+4. Expected **`200 OK`**:
+   ```json
+   {
+     "success": true,
+     "data": {
+       "status": "ok",
+       "version": "0.1.0",
+       "uptime_seconds": 12
+     }
+   }
+   ```
+5. Try **`GET {{baseUrl}}/readyz`** as well — expect `200 OK` with `"database": "ok"`, `"ffmpeg": "ok"`, `"ffprobe": "ok"`, `"disk": "ok"`.
 
-print(f"X-Signature: {signature}")
-print(f"X-Timestamp: {ts}")
+---
 
-resp = requests.post(
-    "http://127.0.0.1:8080/v1/jobs",
-    headers={
-        "X-Signature": signature,
-        "X-Timestamp": str(ts),
-        "Content-Type": "application/json",
-    },
-    json=payload,
-)
-print(resp.status_code)
-print(resp.json())
-```
+### Step 4.3: Request 2 — Probe a Media File (`POST /api/v1/probe`)
 
-**Bash example** (using `openssl` and `jq`):
+This checks your API key and inspects a file with `ffprobe` without creating a job.
+
+1. Method: **`POST`** | URL: **`{{baseUrl}}/api/v1/probe`**
+2. Go to **Authorization** tab:
+   - Auth Type: **`Bearer Token`**
+   - Token: **`{{apiKey}}`**
+   *(Alternatively, go to **Headers** and add `Authorization: Bearer {{apiKey}}` or `X-API-Key: {{apiKey}}`.)*
+3. Go to **Body** tab:
+   - Select **`form-data`**
+   - Key: **`file`** → hover over the right side of the Key cell and change **`Text`** dropdown to **`File`**
+   - Value: click **Select Files** and choose **`testdata/sample.mp4`** (or `testdata/sample.mp3` / `testdata/sample.flac`)
+4. Click **Send**.
+5. Expected **`200 OK`** with duration, container, video codec (`h264`, `1280x720`), and audio codec (`aac`).
+
+> **Negative test:** Try uploading `testdata/corrupt.bin` — expect **`415 Unsupported Media Type`** (`unsupported_media`), because `.bin` is not an allowed media extension.
+
+---
+
+### Step 4.4: Request 3 — Create a Processing Job (`POST /api/v1/jobs`)
+
+Let's test all 4 processing profiles using files from `testdata/`!
+
+1. Method: **`POST`** | URL: **`{{baseUrl}}/api/v1/jobs`**
+2. **Authorization** tab: **`Bearer Token`** → **`{{apiKey}}`**
+3. **Scripts → Post-response** tab (optional, auto-saves `jobId` for you!):
+   ```javascript
+   if (pm.response.code === 202) {
+       const json = pm.response.json();
+       pm.environment.set("jobId", json.data.job_id);
+   }
+   ```
+4. **Body** tab → select **`form-data`** and add these 3 rows:
+
+| Key | Type | Value |
+|---|---|---|
+| `file` | **File** | Select one of the files from `testdata/` below |
+| `profile` | **Text** | Profile name (see examples below) |
+| `options` | **Text** | JSON string of options (see examples below) |
+
+#### Example A — Video Compression (`testdata/sample.mp4`)
+- `file`: `testdata/sample.mp4`
+- `profile`: `video.compress`
+- `options`:
+  ```json
+  {"codec":"h264","crf":28,"resolution":"480p"}
+  ```
+
+#### Example B — Audio Conversion (`testdata/sample.flac`)
+- `file`: `testdata/sample.flac`
+- `profile`: `audio.convert`
+- `options`:
+  ```json
+  {"format":"mp3","bitrate":"128k"}
+  ```
+
+#### Example C — Thumbnail Extraction (`testdata/sample-video.mp4`)
+- `file`: `testdata/sample-video.mp4`
+- `profile`: `thumbnail`
+- `options`:
+  ```json
+  {"timestamps":[1,2,3],"width":320,"format":"jpg"}
+  ```
+*(Note: multiple timestamps return a `thumbnails.zip` output; a single timestamp `[1]` returns a single image!)*
+
+#### Example D — Video Trim (`testdata/sample.mp4`)
+- `file`: `testdata/sample.mp4`
+- `profile`: `video.trim`
+- `options`:
+  ```json
+  {"start":1,"duration":3,"mode":"reencode","format":"mp4"}
+  ```
+
+5. Click **Send**.
+6. Expected **`202 Accepted`**:
+   ```json
+   {
+     "success": true,
+     "data": {
+       "job_id": "job_...",
+       "status": "queued",
+       "profile": "video.compress",
+       "created_at": "...",
+       "status_url": "http://127.0.0.1:8080/v1/jobs/job_..."
+     }
+   }
+   ```
+
+---
+
+### Step 4.5: Request 4 — Poll Job Status (`GET /v1/jobs/{{jobId}}`)
+
+1. Method: **`GET`** | URL: **`{{baseUrl}}/v1/jobs/{{jobId}}`** (or `/api/v1/jobs/{{jobId}}`)
+2. **Authorization**: **`Bearer Token`** → **`{{apiKey}}`**
+3. Click **Send** every 1–2 seconds until `data.status` becomes **`"completed"`** and `data.progress` is **`100`**.
+
+---
+
+### Step 4.6: Request 5 — Download the Processed File (`GET /v1/jobs/{{jobId}}/download`)
+
+1. Method: **`GET`** | URL: **`{{baseUrl}}/v1/jobs/{{jobId}}/download`**
+2. **Authorization**: **`Bearer Token`** → **`{{apiKey}}`**
+3. Click the arrow next to **Send** and choose **Send and Download** to save the output file (`.mp4`, `.mp3`, `.jpg`, or `.zip`) to your computer and open it in a media player!
+4. *(Optional Range test)*: Add header `Range: bytes=0-1023` and click **Send** — expect **`206 Partial Content`** with `Content-Range` and `ETag` headers.
+
+---
+
+### Step 4.7: Request 6 — Delete / Cancel a Job (`DELETE /v1/jobs/{{jobId}}`)
+
+1. Method: **`DELETE`** | URL: **`{{baseUrl}}/v1/jobs/{{jobId}}`**
+2. **Authorization**: **`Bearer Token`** → **`{{apiKey}}`**
+3. Click **Send**.
+4. Expected:
+   - **`204 No Content`** if the job was `queued`, `completed`, `failed`, or `canceled` (removes files and database row).
+   - **`202 Accepted`** if the job is currently `processing` (cancels the running FFmpeg process).
+
+---
+
+### Step 4.8: Optional — Test HMAC-Signed Job Creation (`POST /v1/jobs`) in Postman
+
+`POST /v1/jobs` uses **HMAC-SHA256 headers** (`X-Timestamp` and `X-Signature`) instead of an API key.
+
+1. Add `jobSigningSecret` to your Postman environment with the exact `JOB_SIGNING_SECRET` value from `.env.local`.
+2. Create a request: Method **`POST`**, URL **`{{baseUrl}}/v1/jobs`**.
+3. **Body → raw → JSON**:
+   ```json
+   {
+     "job_id": "postman-signed-001",
+     "r2_bucket": "incoming",
+     "r2_object_key": "videos/sample.mp4",
+     "operation": "video.compress",
+     "config": {"codec": "h264", "crf": 28},
+     "callback_url": "http://127.0.0.1:9999/callback"
+   }
+   ```
+4. **Headers**:
+   - `Content-Type`: `application/json`
+   - `X-Timestamp`: `{{timestamp}}`
+   - `X-Signature`: `{{signature}}`
+5. **Scripts → Pre-request**:
+   ```javascript
+   const ts = Math.floor(Date.now() / 1000).toString();
+   const body = pm.request.body.raw;
+   const secret = pm.environment.get("jobSigningSecret");
+   const sig = CryptoJS.HmacSHA256(`${ts}.${body}`, secret).toString(CryptoJS.enc.Hex);
+
+   pm.environment.set("timestamp", ts);
+   pm.environment.set("signature", sig);
+   pm.environment.set("jobId", JSON.parse(body).job_id);
+   ```
+6. Click **Send** → expect **`202 Accepted`** (sending again with the same `job_id` returns **`200 OK`** idempotently). You can then poll or delete it using `GET /v1/jobs/{{jobId}}` and `DELETE /v1/jobs/{{jobId}}` with your Bearer `{{apiKey}}`.
+
+---
+
+## 5. Testing Locally with `curl` & `smoke.sh`
+
+### Automated end-to-end smoke test
+
+With `./scripts/dev.sh` running in terminal 1, run in terminal 2:
 
 ```bash
-#!/bin/bash
-SECRET=$(openssl rand -hex 32)
-PAYLOAD='{"job_id":"job-abc123","r2_bucket":"my-bucket","r2_object_key":"input-videos/sample.mp4","operation":"video.compress","config":{"codec":"h264","crf":28,"resolution":"480p"}}'
-TIMESTAMP=$(date +%s)
-SIGNATURE=$(echo -n "${TIMESTAMP}.${PAYLOAD}" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')
-
-curl -fsS -X POST http://127.0.0.1:8080/v1/jobs \
-  -H "X-Signature: $SIGNATURE" \
-  -H "X-Timestamp: $TIMESTAMP" \
-  -H "Content-Type: application/json" \
-  -d "$PAYLOAD"
+./scripts/smoke.sh
+# or reuse an existing key:
+FFMPEG_API_KEY="ffk_..." ./scripts/smoke.sh
 ```
 
-### 4. Running the full workflow in Postman
+This tests `/healthz`, `/readyz`, `/api/v1/probe`, `POST /api/v1/jobs` with `testdata/sample.mp4`, polling until `completed`, downloading + inspecting with `ffprobe`, and `DELETE`.
 
-1. **Create a key** (outside Postman): `go run ./cmd/ffmpeg-api key create --name dev --rate-limit 600 --max-concurrent 1`
-   - Copy the `ffk_...` key and set it as `apiKey` in the Postman environment
-
-2. **Probe a file** (request #3):
-   - Select `testdata/sample.mp4`
-   - Should return format, duration, codecs, streams
-
-3. **Submit a signed job** (request #4):
-   - Compute the signature using the Python or bash example above
-   - Set `X-Signature` and `X-Timestamp` headers
-   - The response will include `jobId` — save it to the `jobId` environment variable
-
-4. **Poll for completion** (request #5):
-   - Repeat every 2-3 seconds
-   - Watch for `status: completed` or `status: failed`
-
-5. **Download the output** (request #6):
-   - When status is `completed`, hit the download endpoint
-   - Save the file to disk
-
-6. **Delete the job** (request #7):
-   - Clean up the remote job
-
-## SQLite for local testing
-
-The application uses SQLite with WAL mode. The database is at `var/database/ffmpeg.db`.
-
-### Viewing the database
+### Manual `curl` commands with `testdata/`
 
 ```bash
-# Install sqlite3 if not already installed
-sudo apt install -y sqlite3
+BASE="http://127.0.0.1:8080"
+KEY="ffk_paste_your_key_here"
 
-# View all tables
+# 1. Probe sample.mp4
+curl -fsS -X POST "$BASE/api/v1/probe" \
+  -H "Authorization: Bearer $KEY" \
+  -F "file=@testdata/sample.mp4"
+
+# 2. Convert sample.flac -> mp3
+JOB=$(curl -fsS -X POST "$BASE/api/v1/jobs" \
+  -H "Authorization: Bearer $KEY" \
+  -F "file=@testdata/sample.flac" \
+  -F "profile=audio.convert" \
+  -F 'options={"format":"mp3","bitrate":"128k"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["job_id"])')
+
+echo "Job ID: $JOB"
+
+# 3. Poll status
+curl -fsS "$BASE/v1/jobs/$JOB" -H "Authorization: Bearer $KEY"
+
+# 4. Download output
+curl -fsS "$BASE/v1/jobs/$JOB/download" -H "Authorization: Bearer $KEY" -o /tmp/test-output.mp3
+
+# 5. Delete job
+curl -i -X DELETE "$BASE/v1/jobs/$JOB" -H "Authorization: Bearer $KEY"
+```
+
+---
+
+## 6. Inspecting the Local SQLite Database
+
+The local database lives at `var/database/ffmpeg.db`.
+
+If `sqlite3` CLI is installed:
+
+```bash
 sqlite3 var/database/ffmpeg.db ".tables"
-
-# View job schema
-sqlite3 var/database/ffmpeg.db ".schema jobs"
-
-# View a specific job
-sqlite3 var/database/ffmpeg.db "SELECT * FROM jobs WHERE id = 'job-abc123';"
-
-# View job status history
-sqlite3 var/database/ffmpeg.db "SELECT id, status, created_at, finished_at, error_code FROM jobs ORDER BY created_at;"
+sqlite3 var/database/ffmpeg.db "SELECT id, name, key_prefix, active FROM api_keys;"
+sqlite3 var/database/ffmpeg.db "SELECT id, profile, operation, status, progress, error_code FROM jobs ORDER BY created_at DESC LIMIT 10;"
 ```
 
-### Common SQLite queries
+Or using `python3` (works even without `sqlite3` CLI):
 
 ```bash
-# Count jobs by status
-sqlite3 var/database/ffmpeg.db "SELECT status, COUNT(*) FROM jobs GROUP BY status;"
-
-# Find expired jobs
-sqlite3 var/database/ffmpeg.db "SELECT * FROM jobs WHERE expires_at < datetime('now');"
-
-# Find jobs older than 24 hours (for queue expiration)
-sqlite3 var/database/ffmpeg.db "SELECT * FROM jobs WHERE created_at < datetime('now', '-1 day');"
+python3 -c '
+import sqlite3
+conn = sqlite3.connect("var/database/ffmpeg.db")
+print("Keys:", conn.execute("SELECT id, name, key_prefix, active FROM api_keys").fetchall())
+print("Jobs:", conn.execute("SELECT id, profile, status, progress FROM jobs ORDER BY created_at DESC LIMIT 10").fetchall())
+'
 ```
 
-## Development commands
+---
 
-| Command | Description |
-|---|---|
-| `./scripts/dev.sh` | Start API + worker (local dev) |
-| `./scripts/gen-fixtures.sh` | Generate test data files (`testdata/`) |
-| `./scripts/smoke.sh` | Quick acceptance check against local service |
-| `./ffmpeg-api migrate` | Run database migrations |
-| `./ffmpeg-api doctor` | Diagnose: versions, encoders, paths, permissions, DB status, disk free |
-| `./ffmpeg-api key create --name dev --rate-limit 600 --max-concurrent 1` | Create an API key (shown once) |
-| `./ffmpeg-api key list` | List all keys |
-| `./ffmpeg-api key revoke --prefix ffk_ab12cd34` | Revoke a key by prefix |
+## 7. Local Troubleshooting
 
-## Production deployment (VPS)
-
-```bash
-# Prepare the VPS (Ubuntu 24.04)
-sudo bash scripts/install.sh
-
-# Build and install the binary
-REPO_DIR=/opt/ffmpeg-api scripts/deploy.sh
-
-# Configure the service
-cp deploy/ffmpeg-api.env.example /etc/ffmpeg-api/ffmpeg-api.env
-# Edit as needed: HTTP_ADDR, directories, R2 credentials, signing secrets
-
-# Install the systemd unit
-sudo cp deploy/ffmpeg-api.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now ffmpeg-api
-
-# TLS via Let's Encrypt
-sudo ln -s /etc/nginx/sites-available/ffmpeg-api /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d ffmpeg.example.com
-
-# Verify
-systemctl is-active ffmpeg-api
-curl -fsS https://ffmpeg.example.com/healthz
-```
-
-### Firewall
-
-```bash
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow 22/tcp
-sudo ufw allow 80/tcp
-sudo ufw allow 443/tcp
-sudo ufw enable
-```
-
-**Important:** Set the API hostname DNS record to **DNS-only (grey cloud)** in
-Cloudflare to avoid the ~100 MB request-body limit on free plans. Large media
-uploads must bypass the proxy.
-
-## License
-
-MIT-licensed. See the `LICENSE` file for details.
+| Symptom | Cause | Fix |
+|---|---|---|
+| `401 unauthorized` in Postman | Wrong/old key, missing `Bearer `, or extra quotes/spaces around key | Generate a fresh key with `make key`, ensure Postman **Authorization → Bearer Token** uses `{{apiKey}}` with no quotes |
+| `404 page not found` | Typo in route path | Verify URL matches `/healthz`, `/readyz`, `/api/v1/probe`, `/api/v1/jobs`, `/v1/jobs/{id}`, `/v1/jobs/{id}/download` |
+| `bind: address already in use` on `:8080` | Another process is using port 8080 | Stop the old process or run on another port: `HTTP_ADDR=127.0.0.1:8081 PUBLIC_BASE_URL=http://127.0.0.1:8081 ./scripts/dev.sh` |
+| `415 unsupported_media` on `testdata/corrupt.bin` | Expected behavior | `.bin` is intentionally rejected by the extension allowlist (`mp4`, `mp3`, `flac`, `wav`, `mov`, etc.) |
+| Postman on Windows can't reach `127.0.0.1:8080` | WSL2 localhost forwarding issue | Run `hostname -I` in WSL2 and set Postman `baseUrl` to `http://<wsl-ip>:8080` |
+| Run unit & integration tests | — | `make test` or `make test-race` |
