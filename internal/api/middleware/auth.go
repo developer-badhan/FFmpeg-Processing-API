@@ -27,19 +27,18 @@ func KeyFrom(ctx context.Context) *auth.Key {
 	return nil
 }
 
-// Auth enforces Bearer authentication and the scope required by a route. It
-// never logs the full key — only its prefix.
+// Auth enforces Bearer authentication (or X-API-Key fallback) and the scope
+// required by a route. It never logs the full key — only its prefix.
 func Auth(store *auth.Store, requiredScope string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			header := r.Header.Get("Authorization")
-			if !strings.HasPrefix(header, "Bearer ") || len(header) <= 7 {
+			full := extractAPIKey(r)
+			if full == "" {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				httpx.Fail(w, r, http.StatusUnauthorized,
 					"unauthorized", "Missing or malformed API key", nil)
 				return
 			}
-			full := strings.TrimSpace(header[7:])
 			key, err := store.GetByHash(r.Context(), auth.Hash(full))
 			if err != nil || !key.Active || !auth.Verify(full, key.KeyHash) {
 				w.Header().Set("WWW-Authenticate", "Bearer")
@@ -60,6 +59,22 @@ func Auth(store *auth.Store, requiredScope string) func(http.Handler) http.Handl
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func extractAPIKey(r *http.Request) string {
+	if header := strings.TrimSpace(r.Header.Get("Authorization")); header != "" {
+		scheme, token, ok := strings.Cut(header, " ")
+		if !ok || !strings.EqualFold(strings.TrimSpace(scheme), "Bearer") {
+			return ""
+		}
+		token = strings.TrimSpace(token)
+		token = strings.Trim(token, `"'`)
+		return token
+	}
+	if apiKey := strings.TrimSpace(r.Header.Get("X-API-Key")); apiKey != "" {
+		return strings.Trim(apiKey, `"'`)
+	}
+	return ""
 }
 
 // RateLimit applies the per-key token bucket. It must run after Auth so the

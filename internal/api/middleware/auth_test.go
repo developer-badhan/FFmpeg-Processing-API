@@ -132,3 +132,28 @@ func TestRateLimitReturns429WithRetryAfter(t *testing.T) {
 		t.Fatal("missing Retry-After header")
 	}
 }
+
+func TestAuthAcceptsCaseInsensitiveBearerAndXAPIKey(t *testing.T) {
+	store, _ := testStore(t)
+	_, full, err := store.Create(context.Background(), "postman-compat", 60, 1, 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Auth(store, auth.ScopeProbe)(okHandler())
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "bearer  "+full+" ")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("lowercase bearer: want 204, got %d", w.Code)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.Header.Set("X-API-Key", full)
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusNoContent {
+		t.Fatalf("X-API-Key fallback: want 204, got %d", w2.Code)
+	}
+}
