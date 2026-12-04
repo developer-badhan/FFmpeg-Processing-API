@@ -82,7 +82,7 @@ func TestMarkCompletedSetsExpiresAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := repo.MarkCompleted(ctx, "job_done", "worker_1",
-		"job_done/output.mp3", "output.mp3", "audio/mpeg", "abc", 512, time.Hour); err != nil {
+		[]domain.Output{{Key: "job_done/output.mp3", SizeBytes: 512, ContentType: "audio/mpeg", ChecksumSHA256: "abc"}}, nil, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	got, err := repo.Get(ctx, "job_done")
