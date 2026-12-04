@@ -4,11 +4,12 @@ KEY_NAME ?= dev
 RATE_LIMIT ?= 600
 MAX_CONCURRENT ?= 2
 
-.PHONY: build test test-race lint fmt run migrate doctor key key-list cleanup fixtures smoke clean help
+.PHONY: build test test-race lint fmt run run-prod migrate doctor key key-list cleanup fixtures smoke clean help
 
 help:
 	@echo "Available targets:"
 	@echo "  make run        Start local dev server (loads .env.local, migrates, serves)"
+	@echo "  make run-prod   Start production server (loads .env, APP_ENV=production)"
 	@echo "  make build      Build static binary to $(BINARY)"
 	@echo "  make test       Run unit and integration tests"
 	@echo "  make test-race  Run tests with Go race detector"
@@ -41,6 +42,13 @@ lint:
 
 run:
 	./scripts/dev.sh
+
+run-prod:
+	@if [ ! -f .env ]; then \
+		echo "Error: .env not found. Copy .env.example to .env and configure production values."; \
+		exit 1; \
+	fi
+	APP_ENV=production $(GO) run ./cmd/ffmpeg-api serve
 
 migrate:
 	$(GO) run ./cmd/ffmpeg-api migrate
