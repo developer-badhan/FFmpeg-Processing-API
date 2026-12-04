@@ -32,6 +32,7 @@ func (a *App) handleJobStatus(w http.ResponseWriter, r *http.Request) {
 	payload := map[string]any{
 		"job_id":      job.ID,
 		"profile":     job.Profile,
+		"operation":   job.Operation,
 		"status":      string(job.Status),
 		"progress":    job.Progress,
 		"created_at":  job.CreatedAt,
@@ -40,6 +41,9 @@ func (a *App) handleJobStatus(w http.ResponseWriter, r *http.Request) {
 		"expires_at":  job.ExpiresAt,
 		"error":       nil,
 		"output":      nil,
+	}
+	if len(job.Outputs) > 0 {
+		payload["outputs"] = job.Outputs
 	}
 	if job.ErrorCode != "" {
 		payload["error"] = domain.Error{Code: job.ErrorCode, Message: job.ErrorMessage}

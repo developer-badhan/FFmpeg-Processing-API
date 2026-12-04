@@ -22,45 +22,45 @@ func (s JobStatus) IsTerminal() bool {
 // Job is the repository/API view of a queued processing request. Paths are
 // always relative to configured roots and are never returned to clients.
 type Job struct {
-	ID               string
-	APIKeyID         int64
-	Profile          string
-	Operation        string
-	Config           string // JSON
-	InputBucket      string
-	InputKey         string
-	InputPath        string // relative to upload root (for backward compat)
-	OutputPrefix     string
-	OutputPath       string // relative to output root (for backward compat)
-	OutputName       string
-	OutputMIME       string
-	OutputSHA256     string
-	OutputSize       int64
-	CallbackURL      string
-	CallbackID       string // optional identifier resolved through allowlist
-	Status           JobStatus
-	Progress         int
-	OptionsJSON      string
+	ID           string
+	APIKeyID     int64
+	Profile      string
+	Operation    string
+	Config       string // JSON
+	InputBucket  string
+	InputKey     string
+	InputPath    string // relative to upload root (for backward compat)
+	OutputPrefix string
+	OutputPath   string // relative to output root (for backward compat)
+	OutputName   string
+	OutputMIME   string
+	OutputSHA256 string
+	OutputSize   int64
+	CallbackURL  string
+	CallbackID   string // optional identifier resolved through allowlist
+	Status       JobStatus
+	Progress     int
+	OptionsJSON  string
 
-	InputSize        int64
-	InputSHA256      string
-	InputDurationMS  int64
+	InputSize       int64
+	InputSHA256     string
+	InputDurationMS int64
 
-	ProbeDuration    float64
-	ProbeCodec       string
-	ProbeWidth       int
-	ProbeHeight      int
-	ProbeBitRate     int64
+	ProbeDuration     float64
+	ProbeCodec        string
+	ProbeWidth        int
+	ProbeHeight       int
+	ProbeBitRate      int64
 	ProbeAudioStreams int
 
-	Outputs          []Output
-	ErrorCode        string
-	ErrorMessage     string
-	ExitCode         int
+	Outputs      []Output
+	ErrorCode    string
+	ErrorMessage string
+	ExitCode     int
 
-	Attempts              int
-	CancelRequested       bool
-	WorkerID              string
+	Attempts        int
+	CancelRequested bool
+	WorkerID        string
 
 	CreatedAt   string
 	StartedAt   string
@@ -71,9 +71,9 @@ type Job struct {
 
 // Output is a single output entry recorded on a completed job.
 type Output struct {
-	Key          string `json:"key"`
-	SizeBytes    int64  `json:"size_bytes"`
-	ContentType  string `json:"content_type"`
+	Key            string `json:"key"`
+	SizeBytes      int64  `json:"size_bytes"`
+	ContentType    string `json:"content_type"`
 	ChecksumSHA256 string `json:"checksum_sha256"`
 }
 
@@ -102,8 +102,8 @@ func (s JobStatus) StatusMachine(from, to JobStatus) bool {
 		StatusProcessing:  {StatusUploading, StatusFailed, StatusCanceled, StatusQueued},
 		StatusUploading:   {StatusCompleted, StatusFailed, StatusCanceled},
 		StatusCompleted:   {}, // terminal
-		StatusFailed:      {},   // terminal
-		StatusCanceled:    {},   // terminal
+		StatusFailed:      {}, // terminal
+		StatusCanceled:    {}, // terminal
 	}
 	for _, v := range valid[s] {
 		if v == to {
