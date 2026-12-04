@@ -11,7 +11,6 @@ import (
 	"github.com/developer-badhan/ffmpeg-api/internal/db"
 	"github.com/developer-badhan/ffmpeg-api/internal/jobs"
 	"github.com/developer-badhan/ffmpeg-api/internal/storage"
-	_ "context"
 )
 
 // App holds the shared dependencies of all handlers. It is constructed once at
