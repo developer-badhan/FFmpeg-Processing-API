@@ -59,13 +59,13 @@ type Config struct {
 	ShutdownGraceSeconds   int
 	CleanupIntervalMinutes int
 
-	// R2 / S3 compatible storage configuration
+	// R2 / S3 compatible storage configuration (single bucket with folder prefixes)
 	R2Endpoint        string
 	R2AccessKeyID     string
 	R2SecretAccessKey string
-	R2InputBucket     string
-	R2OutputBucket    string
-	OutputPrefix      string // prefix for output objects (e.g. "processed/")
+	R2Bucket          string // single bucket holding all objects
+	InputPrefix       string // folder prefix for input objects (e.g. "input")
+	OutputPrefix      string // folder prefix for output objects (e.g. "output")
 
 	// Signing secrets
 	JobSigningSecret      string
@@ -127,13 +127,13 @@ func Load() (*Config, error) {
 		ShutdownGraceSeconds:   envInt("SHUTDOWN_GRACE_SECONDS", 30),
 		CleanupIntervalMinutes: envInt("CLEANUP_INTERVAL_MINUTES", 10),
 
-		// R2 / S3 compatible storage configuration
+		// R2 / S3 compatible storage configuration (single bucket with folder prefixes)
 		R2Endpoint:        env("R2_ENDPOINT", ""),
 		R2AccessKeyID:     env("R2_ACCESS_KEY_ID", ""),
 		R2SecretAccessKey: env("R2_SECRET_ACCESS_KEY", ""),
-		R2InputBucket:     env("R2_INPUT_BUCKET", ""),
-		R2OutputBucket:    env("R2_OUTPUT_BUCKET", ""),
-		OutputPrefix:      env("OUTPUT_PREFIX", "processed"),
+		R2Bucket:          env("R2_BUCKET", ""),
+		InputPrefix:       env("INPUT_PREFIX", "input"),
+		OutputPrefix:      env("OUTPUT_PREFIX", "output"),
 
 		// Signing secrets
 		JobSigningSecret:      env("JOB_SIGNING_SECRET", ""),
@@ -193,28 +193,28 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("LOG_FORMAT must be json or text")
 	}
-	// Require R2 configuration when input bucket is set (async pipeline mode)
-	if c.R2InputBucket != "" && c.R2Endpoint == "" {
-		return fmt.Errorf("R2_ENDPOINT is required when R2_INPUT_BUCKET is set")
+	// Require R2 configuration when the bucket is set (async pipeline mode)
+	if c.R2Bucket != "" && c.R2Endpoint == "" {
+		return fmt.Errorf("R2_ENDPOINT is required when R2_BUCKET is set")
 	}
-	if c.R2InputBucket != "" && c.R2AccessKeyID == "" {
-		return fmt.Errorf("R2_ACCESS_KEY_ID is required when R2_INPUT_BUCKET is set")
+	if c.R2Bucket != "" && c.R2AccessKeyID == "" {
+		return fmt.Errorf("R2_ACCESS_KEY_ID is required when R2_BUCKET is set")
 	}
-	if c.R2InputBucket != "" && c.R2SecretAccessKey == "" {
-		return fmt.Errorf("R2_SECRET_ACCESS_KEY is required when R2_INPUT_BUCKET is set")
+	if c.R2Bucket != "" && c.R2SecretAccessKey == "" {
+		return fmt.Errorf("R2_SECRET_ACCESS_KEY is required when R2_BUCKET is set")
 	}
-	if c.R2InputBucket != "" && c.R2OutputBucket == "" {
-		return fmt.Errorf("R2_OUTPUT_BUCKET is required when R2_INPUT_BUCKET is set")
+	if c.R2Bucket != "" && c.InputPrefix == "" {
+		return fmt.Errorf("INPUT_PREFIX is required when R2_BUCKET is set")
 	}
-	if c.R2InputBucket != "" && c.OutputPrefix == "" {
-		return fmt.Errorf("OUTPUT_PREFIX is required when R2_INPUT_BUCKET is set")
+	if c.R2Bucket != "" && c.OutputPrefix == "" {
+		return fmt.Errorf("OUTPUT_PREFIX is required when R2_BUCKET is set")
 	}
-	// Require signing secrets when job bucket is set
-	if c.R2InputBucket != "" && c.JobSigningSecret == "" {
-		return fmt.Errorf("JOB_SIGNING_SECRET is required when R2_INPUT_BUCKET is set")
+	// Require signing secrets when the bucket is set
+	if c.R2Bucket != "" && c.JobSigningSecret == "" {
+		return fmt.Errorf("JOB_SIGNING_SECRET is required when R2_BUCKET is set")
 	}
-	if c.R2InputBucket != "" && c.CallbackSigningSecret == "" {
-		return fmt.Errorf("CALLBACK_SIGNING_SECRET is required when R2_INPUT_BUCKET is set")
+	if c.R2Bucket != "" && c.CallbackSigningSecret == "" {
+		return fmt.Errorf("CALLBACK_SIGNING_SECRET is required when R2_BUCKET is set")
 	}
 	if c.MaxInputBytes < 1 {
 		return fmt.Errorf("MAX_INPUT_BYTES must be positive")

@@ -70,8 +70,9 @@ func TestMigrateReconcilesLegacyAndDriftedSchemas(t *testing.T) {
 			api_key_id INTEGER NOT NULL REFERENCES api_keys(id),
 			operation TEXT NOT NULL DEFAULT '',
 			config TEXT NOT NULL DEFAULT '{}',
-			input_bucket TEXT NOT NULL DEFAULT '',
-			input_key TEXT NOT NULL DEFAULT '',
+		bucket TEXT NOT NULL DEFAULT '',
+		input_prefix TEXT NOT NULL DEFAULT '',
+		input_key TEXT NOT NULL DEFAULT '',
 			output_prefix TEXT NOT NULL DEFAULT '',
 			callback_url TEXT NOT NULL DEFAULT '',
 			callback_id TEXT NOT NULL DEFAULT '',
@@ -115,7 +116,8 @@ func TestMigrateReconcilesLegacyAndDriftedSchemas(t *testing.T) {
 		ID:          "job_signed_1",
 		Operation:   "convert",
 		Config:      `{"codec":"h264"}`,
-		InputBucket: "incoming",
+		Bucket:      "incoming",
+		InputPrefix: "input",
 		InputKey:    "sample.mp4",
 		Status:      domain.StatusQueued,
 		CreatedAt:   now.Format(time.RFC3339Nano),
@@ -128,7 +130,7 @@ func TestMigrateReconcilesLegacyAndDriftedSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get signed job: %v", err)
 	}
-	if got.APIKeyID != 0 || got.InputBucket != "incoming" {
+	if got.APIKeyID != 0 || got.Bucket != "incoming" {
 		t.Fatalf("unexpected job: %+v", got)
 	}
 }

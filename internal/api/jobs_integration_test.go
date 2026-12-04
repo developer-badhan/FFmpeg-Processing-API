@@ -53,7 +53,8 @@ func integrationApp(t *testing.T) (*httptest.Server, string, string) {
 		CallbackSigningSecret: "test-callback-signing-secret",
 		MaxInputBytes:         1 << 28,
 		CallbackHostAllowlist: "localhost,127.0.0.1",
-		OutputPrefix:          "processed",
+		InputPrefix:           "input",
+		OutputPrefix:          "output",
 	}
 	if err := cfg.EnsureDirs(); err != nil {
 		t.Fatal(err)

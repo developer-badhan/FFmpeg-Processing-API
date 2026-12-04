@@ -19,7 +19,7 @@ type Jobs struct{ db *sql.DB }
 func NewJobs(database *sql.DB) *Jobs { return &Jobs{db: database} }
 
 // JobColumns lists every column read from the jobs table.
-var JobColumns = `id, api_key_id, profile, operation, config, input_bucket, input_key, input_path,
+var JobColumns = `id, api_key_id, profile, operation, config, bucket, input_prefix, input_key, input_path,
 	output_prefix, output_path, output_size, output_mime, output_sha256, output_name,
 	callback_url, callback_id, status, progress, options_json,
 	input_size, input_sha256, input_duration_ms,
@@ -49,7 +49,7 @@ func scanJob(row scanner) (*domain.Job, error) {
 	var outputsStr sql.NullString
 
 	err := row.Scan(
-		&j.ID, &apiKeyID, &j.Profile, &j.Operation, &j.Config, &j.InputBucket, &j.InputKey, &j.InputPath,
+		&j.ID, &apiKeyID, &j.Profile, &j.Operation, &j.Config, &j.Bucket, &j.InputPrefix, &j.InputKey, &j.InputPath,
 		&j.OutputPrefix, &outputPath, &outputSize, &outputMIME, &outputSHA, &outputName,
 		&j.CallbackURL, &j.CallbackID, &status, &progress, &j.OptionsJSON,
 		&inputSize, &inputSHA, &inputDurationMS,
@@ -136,13 +136,13 @@ func (s *Jobs) Insert(ctx context.Context, j *domain.Job) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO jobs (
-			id, api_key_id, profile, operation, config, input_bucket, input_key, input_path,
+			id, api_key_id, profile, operation, config, bucket, input_prefix, input_key, input_path,
 			output_prefix, callback_url, callback_id, status, progress, options_json,
 			input_size, input_sha256, input_duration_ms,
 			probe_duration, probe_codec, probe_width, probe_height, probe_bitrate, probe_audio_streams,
 			outputs, created_at, expires_at, idempotency_key)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		j.ID, apiKeyID, j.Profile, j.Operation, configStr, j.InputBucket, j.InputKey, j.InputPath,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.ID, apiKeyID, j.Profile, j.Operation, configStr, j.Bucket, j.InputPrefix, j.InputKey, j.InputPath,
 		j.OutputPrefix, j.CallbackURL, j.CallbackID, string(domain.StatusQueued), j.Progress, optionsStr,
 		j.InputSize, j.InputSHA256, j.InputDurationMS,
 		j.ProbeDuration, j.ProbeCodec, j.ProbeWidth, j.ProbeHeight, j.ProbeBitRate, j.ProbeAudioStreams,

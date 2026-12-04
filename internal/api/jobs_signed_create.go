@@ -158,7 +158,8 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 		Profile:      operationToProfile(payload.Operation),
 		Config:       configStr,
 		OptionsJSON:  configStr,
-		InputBucket:  payload.R2Bucket,
+		Bucket:       payload.R2Bucket,
+		InputPrefix:  a.Config.InputPrefix,
 		InputKey:     payload.R2ObjectKey,
 		OutputPrefix: a.Config.OutputPrefix,
 		CallbackURL:  payload.CallbackURL,
@@ -182,7 +183,7 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 	a.Logger.Info("job_queued_signed",
 		"request_id", httpx.RequestIDFrom(r.Context()),
 		"job_id", job.ID, "operation", job.Operation,
-		"bucket", job.InputBucket, "key", job.InputKey)
+		"bucket", job.Bucket, "key", job.InputKey)
 
 	statusURL := a.Config.PublicBaseURL + "/v1/jobs/" + job.ID
 	w.Header().Set("Location", "/v1/jobs/"+job.ID)

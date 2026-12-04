@@ -27,7 +27,8 @@ type Job struct {
 	Profile      string
 	Operation    string
 	Config       string // JSON
-	InputBucket  string
+	Bucket       string
+	InputPrefix  string
 	InputKey     string
 	InputPath    string // relative to upload root (for backward compat)
 	OutputPrefix string
