@@ -44,11 +44,14 @@ func runWorker(args []string) error {
 	if err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
+	claimCtx, claimCancel := context.WithCancel(context.Background())
+	defer claimCancel()
 	manager := jobs.NewManager(cfg, logger, db.NewJobs(database), jobs.NewRegistry(), store)
 	logger.Info("starting", "command", "worker", "version", version.String())
-	manager.Start(ctx)
+	manager.Start(claimCtx)
 
 	<-ctx.Done()
+	claimCancel()
 	graceCtx, cancel := context.WithTimeout(context.Background(),
 		time.Duration(cfg.ShutdownGraceSeconds)*time.Second)
 	defer cancel()

@@ -48,7 +48,7 @@ func TestVideoCompressArgv(t *testing.T) {
 		"-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p",
 		"-vf", "scale=-2:720",
 		"-c:a", "aac", "-b:a", "128k", "-ac", "2",
-		"-movflags", "+faststart", "-max_muxing_queue_size", "1024",
+		"-movflags", "+faststart", "-map_metadata", "-1", "-max_muxing_queue_size", "1024",
 		"-progress", "pipe:1", "-nostats", "out.mp4",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -85,6 +85,7 @@ func TestAudioConvertArgv(t *testing.T) {
 		"-nostdin", "-hide_banner", "-y", "-protocol_whitelist", "file", "-i", "in.flac",
 		"-map", "0:a:0", "-vn",
 		"-c:a", "libmp3lame", "-b:a", "192k",
+		"-map_metadata", "-1",
 		"-progress", "pipe:1", "-nostats", "out.mp3",
 	}
 	if !reflect.DeepEqual(got, want) {

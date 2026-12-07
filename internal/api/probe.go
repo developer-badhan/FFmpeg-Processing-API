@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/developer-badhan/ffmpeg-api/internal/api/middleware"
 	"github.com/developer-badhan/ffmpeg-api/internal/httpx"
 	"github.com/developer-badhan/ffmpeg-api/internal/media"
 	"github.com/developer-badhan/ffmpeg-api/internal/storage"
@@ -14,7 +15,22 @@ import (
 // handleProbe streams an upload to a temporary file, probes it and deletes the
 // file immediately. No job row is created.
 func (a *App) handleProbe(w http.ResponseWriter, r *http.Request) {
-	if uerr := a.Storage.CheckDisk(a.Config.MaxUploadBytes); uerr != nil {
+	key := middleware.KeyFrom(r.Context())
+	maxBytes := a.Config.MaxUploadBytes
+	if key != nil && key.MaxUploadBytes > 0 && key.MaxUploadBytes < maxBytes {
+		maxBytes = key.MaxUploadBytes
+	}
+	if a.UploadSem != nil {
+		select {
+		case a.UploadSem <- struct{}{}:
+			defer func() { <-a.UploadSem }()
+		default:
+			httpx.Fail(w, r, http.StatusTooManyRequests, "rate_limited",
+				"Too many concurrent uploads", nil)
+			return
+		}
+	}
+	if uerr := a.Storage.CheckDisk(maxBytes); uerr != nil {
 		httpx.Fail(w, r, statusForError(uerr.Code), uerr.Code, uerr.Message, uerr.Details)
 		return
 	}
@@ -23,7 +39,7 @@ func (a *App) handleProbe(w http.ResponseWriter, r *http.Request) {
 	received, uerr := storage.Receive(r, storage.UploadConfig{
 		RootDir:         a.Config.UploadDir,
 		JobID:           jobID,
-		MaxBytes:        a.Config.MaxUploadBytes,
+		MaxBytes:        maxBytes,
 		MaxOptionsBytes: a.Config.MaxOptionsBytes,
 	})
 	if uerr != nil {

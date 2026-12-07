@@ -103,6 +103,7 @@ func (AudioConvert) Args(inputPath, outputPath string, opts domain.ValidatedOpti
 	if o.Channels != "source" {
 		args = append(args, "-ac", o.Channels)
 	}
+	args = append(args, "-map_metadata", "-1")
 	args = append(args, media.ProgressFlags()...)
 	return append(args, outputPath), nil
 }

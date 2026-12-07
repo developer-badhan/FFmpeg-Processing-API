@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/developer-badhan/ffmpeg-api/internal/api/middleware"
+	"github.com/developer-badhan/ffmpeg-api/internal/db"
 	"github.com/developer-badhan/ffmpeg-api/internal/domain"
 	"github.com/developer-badhan/ffmpeg-api/internal/httpx"
 	"github.com/developer-badhan/ffmpeg-api/internal/media"
@@ -112,8 +113,8 @@ func (a *App) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		InputSize:       received.Size,
 		InputSHA256:     received.SHA256,
 		InputDurationMS: probe.DurationMillis(),
-		CreatedAt:       now.Format(time.RFC3339Nano),
-		ExpiresAt:       now.Add(retention).Format(time.RFC3339Nano),
+		CreatedAt:       db.FormatTime(now),
+		ExpiresAt:       db.FormatTime(now.Add(retention)),
 	}
 	if err := a.Jobs.Insert(r.Context(), job); err != nil {
 		cleanupUpload()

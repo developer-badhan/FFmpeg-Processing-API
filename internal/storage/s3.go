@@ -26,6 +26,7 @@ type S3Store struct {
 	uploader   *manager.Uploader
 	downloader *manager.Downloader
 	bucket     string
+	tempDir    string
 	logger     *slog.Logger
 }
 
@@ -61,6 +62,7 @@ func NewS3Store(cfg *config.Config, logger *slog.Logger) (*S3Store, error) {
 		uploader:   manager.NewUploader(client),
 		downloader: manager.NewDownloader(client),
 		bucket:     cfg.R2Bucket,
+		tempDir:    cfg.TempDir,
 		logger:     logger,
 	}, nil
 }
@@ -83,7 +85,7 @@ func (s *S3Store) Download(ctx context.Context, key string, w io.Writer) (int64,
 		return n, nil
 	}
 
-	tmp, err := os.CreateTemp("", "s3dl-*")
+	tmp, err := os.CreateTemp(s.tempDir, "s3dl-*")
 	if err != nil {
 		return 0, fmt.Errorf("s3 download temp: %w", err)
 	}

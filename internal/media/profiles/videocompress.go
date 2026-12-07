@@ -132,8 +132,8 @@ func (VideoCompress) Args(inputPath, outputPath string, opts domain.ValidatedOpt
 	} else {
 		args = append(args, "-an")
 	}
-	args = append(args, "-movflags", "+faststart",
-		"-max_muxing_queue_size", "1024")
+	args = append(args, "-movflags", "+faststart")
+	args = append(args, media.StripMetadataAndQueue()...)
 	args = append(args, media.ProgressFlags()...)
 	return append(args, outputPath), nil
 }

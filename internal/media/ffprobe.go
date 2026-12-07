@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -45,6 +46,7 @@ func Probe(ctx context.Context, binary, path string, timeout time.Duration) (*do
 
 	out, err := exec.CommandContext(ctx, binary,
 		"-v", "error",
+		"-protocol_whitelist", "file",
 		"-show_entries", "format=format_name,duration,size,bit_rate:"+
 			"stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,pix_fmt,sample_rate,channels,bit_rate",
 		"-of", "json", path,
@@ -120,7 +122,7 @@ func parseRate(avg, r string) float64 {
 
 func parseFloat(s string) float64 {
 	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
 	}
 	return v

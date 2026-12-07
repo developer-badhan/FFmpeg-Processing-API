@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -82,8 +83,16 @@ func runServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go limiter.StartJanitor(ctx)
-	go storage.NewCleanup(cfg, app.Jobs, logger, store).StartTicker(ctx)
+	var bgWG sync.WaitGroup
+	bgWG.Add(2)
+	go func() {
+		defer bgWG.Done()
+		limiter.StartJanitor(ctx)
+	}()
+	go func() {
+		defer bgWG.Done()
+		storage.NewCleanup(cfg, app.Jobs, logger, store).StartTicker(ctx)
+	}()
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -108,7 +117,9 @@ func runServe(args []string) error {
 	cancel()
 
 	// Stop claiming new jobs, then give running jobs a bounded grace period.
+	stop()
 	workerCancel()
+	bgWG.Wait()
 	if app.Manager != nil {
 		graceCtx, graceCancel := context.WithTimeout(context.Background(),
 			time.Duration(cfg.ShutdownGraceSeconds)*time.Second)

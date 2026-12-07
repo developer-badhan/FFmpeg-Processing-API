@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // LocalStore implements ObjectStore on top of the local filesystem. Input objects
@@ -29,8 +30,36 @@ func (s *LocalStore) String() string { return "local" }
 
 // resolve returns the absolute path for key under root, rejecting traversal.
 func resolve(root, key string) (string, error) {
-	clean := filepath.Clean("/" + filepath.FromSlash(key))
-	full := filepath.Join(root, clean)
+	if key == "" || strings.ContainsRune(key, '\x00') {
+		return "", errors.New("invalid storage key")
+	}
+	slash := filepath.ToSlash(key)
+	for _, seg := range strings.Split(slash, "/") {
+		if seg == ".." {
+			return "", errors.New("path traversal not allowed")
+		}
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	rel := strings.TrimLeft(filepath.FromSlash(slash), string(filepath.Separator))
+	if rel == "" || rel == "." {
+		return "", errors.New("invalid storage key")
+	}
+	full := filepath.Clean(filepath.Join(absRoot, rel))
+	diff, err := filepath.Rel(absRoot, full)
+	if err != nil || diff == "." || diff == ".." || strings.HasPrefix(diff, ".."+string(filepath.Separator)) {
+		return "", errors.New("path escapes storage root")
+	}
+	if realRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+		if realFull, err := filepath.EvalSymlinks(full); err == nil {
+			realDiff, err := filepath.Rel(realRoot, realFull)
+			if err != nil || realDiff == "." || realDiff == ".." || strings.HasPrefix(realDiff, ".."+string(filepath.Separator)) {
+				return "", errors.New("symlink escapes storage root")
+			}
+		}
+	}
 	return full, nil
 }
 

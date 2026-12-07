@@ -39,6 +39,9 @@ func newBucket(perMin int) *rate.Limiter {
 // Allow reports whether a request from keyID is permitted, and returns the
 // recommended Retry-After duration when it is not.
 func (l *Limiter) Allow(ctx context.Context, keyID int64, perMin int) (bool, time.Duration) {
+	if perMin < 1 {
+		perMin = 1
+	}
 	now := time.Now()
 	l.mu.Lock()
 	kl, ok := l.limiters[keyID]

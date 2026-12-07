@@ -5,13 +5,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/developer-badhan/ffmpeg-api/internal/db"
 	"github.com/developer-badhan/ffmpeg-api/internal/domain"
 	"github.com/developer-badhan/ffmpeg-api/internal/httpx"
 )
@@ -38,6 +42,11 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 			"X-Signature and X-Timestamp headers are required", nil)
 		return
 	}
+	if len(sig) != 64 || !isLowerHex(sig) {
+		httpx.Fail(w, r, http.StatusUnauthorized, "unauthorized",
+			"Invalid signature format", nil)
+		return
+	}
 
 	// Replay protection: timestamp must be within 5 minutes of server time.
 	ts, err := strconv.ParseInt(tsStr, 10, 64)
@@ -53,16 +62,20 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read body once (bounded by MaxInputBytes).
-	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, a.Config.MaxInputBytes+1))
+	// Read JSON body bounded to 64 KiB before HMAC verification to prevent
+	// unauthenticated memory exhaustion.
+	const maxSignedBodyBytes = 64 << 10
+	r.Body = http.MaxBytesReader(w, r.Body, maxSignedBodyBytes)
+	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			httpx.Fail(w, r, http.StatusRequestEntityTooLarge, "file_too_large",
+				"Request body exceeds 64 KiB limit", nil)
+			return
+		}
 		httpx.Fail(w, r, http.StatusBadRequest, "invalid_request",
 			"Could not read request body", nil)
-		return
-	}
-	if int64(len(bodyBytes)) > a.Config.MaxInputBytes {
-		httpx.Fail(w, r, http.StatusRequestEntityTooLarge, "file_too_large",
-			"Request body exceeds MAX_INPUT_BYTES", nil)
 		return
 	}
 
@@ -75,6 +88,11 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 	if !hmac.Equal([]byte(computedSig), []byte(sig)) {
 		httpx.Fail(w, r, http.StatusUnauthorized, "unauthorized",
 			"Invalid signature", nil)
+		return
+	}
+	if !signedReplayGuard.markSeen(tsStr + ":" + sig) {
+		httpx.Fail(w, r, http.StatusUnauthorized, "unauthorized",
+			"Replayed signature", nil)
 		return
 	}
 
@@ -95,8 +113,9 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate required fields.
-	if strings.TrimSpace(payload.JobID) == "" {
-		httpx.Fail(w, r, http.StatusBadRequest, "invalid_request", "job_id is required", nil)
+	if !validSignedJobID.MatchString(payload.JobID) {
+		httpx.Fail(w, r, http.StatusBadRequest, "invalid_request",
+			"job_id must be 1-64 characters of [A-Za-z0-9_-]", nil)
 		return
 	}
 	if strings.TrimSpace(payload.R2Bucket) == "" {
@@ -135,8 +154,13 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 
 	configStr := normalizeConfigJSON(payload.Config)
 
-	// Check idempotency: same job ID already exists -> 200 with existing job.
+	// Check idempotency: same job ID already exists -> 200 with existing job (or 409 on mismatch).
 	if existingJob, err := a.Jobs.Get(r.Context(), payload.JobID); err == nil {
+		if existingJob.Bucket != payload.R2Bucket || existingJob.InputKey != payload.R2ObjectKey || existingJob.Operation != payload.Operation {
+			httpx.Fail(w, r, http.StatusConflict, "conflict",
+				"Job ID already exists with a different payload", nil)
+			return
+		}
 		a.Logger.Info("job_idempotent", "job_id", payload.JobID)
 		statusURL := a.Config.PublicBaseURL + "/v1/jobs/" + existingJob.ID
 		httpx.Success(w, http.StatusOK, map[string]any{
@@ -165,8 +189,8 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 		CallbackURL:  payload.CallbackURL,
 		CallbackID:   payload.CallbackID,
 		Status:       domain.StatusQueued,
-		CreatedAt:    now.Format(time.RFC3339Nano),
-		ExpiresAt:    now.Add(retention).Format(time.RFC3339Nano),
+		CreatedAt:    db.FormatTime(now),
+		ExpiresAt:    db.FormatTime(now.Add(retention)),
 	}
 	if err := a.Jobs.Insert(r.Context(), job); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "idempotency") {
@@ -231,6 +255,43 @@ func normalizeConfigJSON(raw json.RawMessage) string {
 		}
 	}
 	return trimmed
+}
+
+var validSignedJobID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+type replayCache struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
+}
+
+var signedReplayGuard = &replayCache{seen: make(map[string]time.Time)}
+
+func (c *replayCache) markSeen(key string) bool {
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.seen) > 4096 {
+		for k, exp := range c.seen {
+			if now.After(exp) {
+				delete(c.seen, k)
+			}
+		}
+	}
+	if exp, ok := c.seen[key]; ok && now.Before(exp) {
+		return false
+	}
+	c.seen[key] = now.Add(10 * time.Minute)
+	return true
+}
+
+func isLowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func isAllowedCallbackURL(rawURL, allowlist string) bool {

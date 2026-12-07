@@ -90,11 +90,10 @@ func runDoctor(_ []string) error {
 	} else {
 		defer database.Close()
 		check("db", database.PingContext(ctx) == nil, cfg.DatabasePath)
-		if err := db.Migrate(ctx, database); err != nil {
+		var count int
+		if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 			check("migrate", false, err.Error())
 		} else {
-			var count int
-			_ = database.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count)
 			check("migrate", true, fmt.Sprintf("%d migration(s) applied", count))
 		}
 	}

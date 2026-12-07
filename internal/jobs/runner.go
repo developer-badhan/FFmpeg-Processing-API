@@ -69,9 +69,18 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 	}
 	defer os.RemoveAll(tempDir)
 
+	jobCtx, jobCancel := context.WithCancel(ctx)
+	defer jobCancel()
+	r.registry.add(job.ID, jobCancel)
+	defer r.registry.remove(job.ID)
+
 	inputPath := filepath.Join(uploadRoot, job.InputPath)
 	if job.InputKey != "" {
 		// Object-storage input (signed/cloud job): stream the object into temp.
+		if r.store == nil {
+			r.fail(job, "internal_error", "Object storage is not configured", 0, "")
+			return outcomeFailed
+		}
 		ext := filepath.Ext(job.InputKey)
 		inputPath = filepath.Join(tempDir, "input"+ext)
 		f, err := os.OpenFile(inputPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
@@ -79,9 +88,13 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 			r.fail(job, "internal_error", "Could not create input file", 0, err.Error())
 			return outcomeFailed
 		}
-		n, derr := r.store.Download(ctx, job.InputKey, f)
+		n, derr := r.store.Download(jobCtx, job.InputKey, f)
 		_ = f.Close()
 		if derr != nil {
+			if jobCtx.Err() != nil && ctx.Err() == nil {
+				r.cancel(job)
+				return outcomeCanceled
+			}
 			r.fail(job, "download_failed", "Could not fetch input from storage", 0, derr.Error())
 			return outcomeFailed
 		}
@@ -90,7 +103,7 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 
 	// Re-probe the stored input so validation uses real media facts, not client
 	// claims and not a stale in-memory value.
-	probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
+	probeCtx, probeCancel := context.WithTimeout(jobCtx, 15*time.Second)
 	probe, err := media.Probe(probeCtx, r.cfg.FFPROBEBinary, inputPath, 15*time.Second)
 	probeCancel()
 	if err != nil {
@@ -131,9 +144,8 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 		Audio:     r.cfg.Timeout("audio"),
 		Thumbnail: r.cfg.Timeout("thumbnail"),
 	}
-	runCtx, cancel := context.WithTimeout(ctx, profile.Timeout(timeouts))
+	runCtx, cancel := context.WithTimeout(jobCtx, profile.Timeout(timeouts))
 	defer cancel()
-	r.registry.add(job.ID, cancel)
 	defer r.registry.remove(job.ID)
 
 	watchCtx, watchCancel := context.WithCancel(runCtx)
@@ -247,7 +259,7 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 		return outcomeFailed
 	}
 
-	cloud := r.store.String() == "s3"
+	cloud := r.store != nil && r.store.String() == "s3"
 	var outputKey string
 	if cloud {
 		// Object-storage output (cloud job): upload to <output_prefix>/<job_id>/<name>.
@@ -257,9 +269,13 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 			r.fail(job, "internal_error", "Could not open output", 0, err.Error())
 			return outcomeFailed
 		}
-		uerr := r.store.Upload(context.Background(), outputKey, f, size, mime)
+		uerr := r.store.Upload(runCtx, outputKey, f, size, mime)
 		_ = f.Close()
 		if uerr != nil {
+			if runCtx.Err() != nil && ctx.Err() == nil {
+				r.cancel(job)
+				return outcomeCanceled
+			}
 			r.fail(job, "internal_error", "Could not store output", 0, uerr.Error())
 			return outcomeFailed
 		}
@@ -278,10 +294,11 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 	if err := r.repo.MarkCompleted(context.Background(), job.ID, job.WorkerID, outputs, probe, retention); err != nil {
 		r.logger.Error("mark_completed_failed", "job_id", job.ID, "error", err)
 	}
-	if !cloud {
+	if !cloud && job.InputPath != "" {
 		// Local inputs are removed to reclaim disk; cloud inputs stay in the bucket.
 		_ = os.Remove(inputPath)
 	}
+	r.notifyCallback(job, string(domain.StatusCompleted), outputs, "", "")
 
 	r.logger.Info("job_completed",
 		"job_id", job.ID, "profile", job.Profile,
@@ -323,13 +340,19 @@ func (r *runner) fail(job *domain.Job, code, message string, exitCode int, detai
 		r.logger.Error("mark_failed_failed", "job_id", job.ID, "error", err)
 	}
 	r.logger.Warn("job_failed", "job_id", job.ID, "code", code, "details", details)
-	_ = os.Remove(filepath.Join(r.cfg.UploadDir, job.InputPath))
+	if job.InputPath != "" {
+		_ = os.Remove(filepath.Join(r.cfg.UploadDir, job.InputPath))
+	}
+	r.notifyCallback(job, string(domain.StatusFailed), nil, code, message)
 }
 
 func (r *runner) cancel(job *domain.Job) {
 	retention := time.Duration(r.cfg.JobOutputRetentionHours) * time.Hour
 	_ = r.repo.MarkCanceled(context.Background(), job.ID, job.WorkerID, retention)
-	_ = os.Remove(filepath.Join(r.cfg.UploadDir, job.InputPath))
+	if job.InputPath != "" {
+		_ = os.Remove(filepath.Join(r.cfg.UploadDir, job.InputPath))
+	}
+	r.notifyCallback(job, string(domain.StatusCanceled), nil, "", "")
 	r.logger.Info("job_canceled", "job_id", job.ID)
 }
 

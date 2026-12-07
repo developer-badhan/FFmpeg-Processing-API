@@ -2,6 +2,7 @@ package media
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
 	"github.com/developer-badhan/ffmpeg-api/internal/domain"
@@ -17,7 +18,7 @@ func (e *ValidationError) Error() string { return e.Message }
 
 // Validate checks that a probed file is usable and within configured limits.
 func Validate(p *domain.ProbeResult, cfg *config.Config) *ValidationError {
-	if p == nil || p.DurationSeconds <= 0 {
+	if p == nil || math.IsNaN(p.DurationSeconds) || math.IsInf(p.DurationSeconds, 0) || p.DurationSeconds <= 0 {
 		return &ValidationError{"invalid_media", "Media has no readable duration"}
 	}
 	if !p.HasVideo() && !p.HasAudio() {

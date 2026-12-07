@@ -49,7 +49,17 @@ func (a *App) handleJobStatus(w http.ResponseWriter, r *http.Request) {
 		payload["error"] = domain.Error{Code: job.ErrorCode, Message: job.ErrorMessage}
 	}
 	if job.Status == domain.StatusCompleted && job.OutputPath != "" {
-		if _, err := os.Stat(filepath.Join(a.Config.OutputDir, job.OutputPath)); err == nil {
+		available := false
+		if a.Store != nil && a.Store.String() == "s3" {
+			if _, err := a.Store.Head(r.Context(), job.OutputPath); err == nil {
+				available = true
+			}
+		} else {
+			if _, err := os.Stat(filepath.Join(a.Config.OutputDir, job.OutputPath)); err == nil {
+				available = true
+			}
+		}
+		if available {
 			payload["output"] = map[string]any{
 				"filename":     job.OutputName,
 				"size_bytes":   job.OutputSize,

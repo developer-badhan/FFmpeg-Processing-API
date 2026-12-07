@@ -78,7 +78,11 @@ func Receive(r *http.Request, cfg UploadConfig) (result *Received, uerr *UploadE
 		}
 	}()
 
-	for {
+	const maxParts = 16
+	for parts := 0; ; parts++ {
+		if parts >= maxParts {
+			return nil, uploadErr("invalid_request", "Too many multipart parts", nil)
+		}
 		part, err := reader.NextPart()
 		if err == io.EOF {
 			break

@@ -49,7 +49,7 @@ func (c *Cleanup) Run(ctx context.Context) Summary {
 	}
 	for _, job := range expired {
 		if job.Status == domain.StatusQueued {
-			if err := c.repo.CancelQueued(ctx, job.ID, job.APIKeyID, retention); err != nil {
+			if err := c.repo.CancelQueuedSystem(ctx, job.ID, retention); err != nil {
 				s.Errors++
 				c.logger.Warn("cleanup_cancel_queue_failed", "job_id", job.ID, "error", err)
 			}

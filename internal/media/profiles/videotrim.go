@@ -94,7 +94,7 @@ func (VideoTrim) Args(inputPath, outputPath string, opts domain.ValidatedOptions
 
 	if o.Mode == "copy" {
 		args = append(args, "-c", "copy", "-avoid_negative_ts", "make_zero",
-			"-movflags", "+faststart")
+			"-movflags", "+faststart", "-map_metadata", "-1")
 	} else {
 		if enabled, _ := videoEnabled.(bool); enabled {
 			args = append(args, "-c:v", "libx264", "-preset", "medium",
@@ -105,8 +105,8 @@ func (VideoTrim) Args(inputPath, outputPath string, opts domain.ValidatedOptions
 		} else {
 			args = append(args, "-an")
 		}
-		args = append(args, "-movflags", "+faststart",
-			"-max_muxing_queue_size", "1024")
+		args = append(args, "-movflags", "+faststart")
+		args = append(args, media.StripMetadataAndQueue()...)
 	}
 	args = append(args, media.ProgressFlags()...)
 	return append(args, outputPath), nil

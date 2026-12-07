@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -31,12 +32,31 @@ func (a *App) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 	retention := time.Duration(a.Config.JobOutputRetentionHours) * time.Hour
 	switch job.Status {
 	case domain.StatusQueued:
-		if err := a.Jobs.CancelQueued(r.Context(), id, key.ID, retention); err != nil {
+		canceled, err := a.Jobs.CancelQueued(r.Context(), id, key.ID, retention)
+		if err != nil {
 			httpx.Fail(w, r, http.StatusInternalServerError, "internal_error",
 				"Could not cancel job", nil)
 			return
 		}
-		a.removeJobFiles(id)
+		if !canceled {
+			// Worker claimed the job between GetOwned and CancelQueued; fall through to active cancel.
+			if err := a.Jobs.RequestCancel(r.Context(), id, key.ID); err != nil {
+				httpx.Fail(w, r, http.StatusInternalServerError, "internal_error",
+					"Could not request cancellation", nil)
+				return
+			}
+			if a.Manager != nil {
+				a.Manager.Cancel(id)
+			}
+			a.Logger.Info("cancel_requested", "job_id", id, "key_prefix", key.KeyPrefix)
+			httpx.Success(w, http.StatusAccepted, map[string]any{
+				"job_id":     id,
+				"status":     string(domain.StatusProcessing),
+				"status_url": a.Config.PublicBaseURL + "/api/v1/jobs/" + id,
+			})
+			return
+		}
+		a.removeJobFiles(r.Context(), job)
 		a.Logger.Info("job_canceled", "job_id", id, "key_prefix", key.KeyPrefix)
 		httpx.Success(w, http.StatusOK, map[string]any{
 			"job_id":     id,
@@ -62,8 +82,8 @@ func (a *App) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 		})
 
 	default:
-		a.removeJobFiles(id)
-		if err := a.Jobs.Delete(r.Context(), id); err != nil {
+		a.removeJobFiles(r.Context(), job)
+		if err := a.Jobs.DeleteOwned(r.Context(), id, key.ID); err != nil {
 			httpx.Fail(w, r, http.StatusInternalServerError, "internal_error",
 				"Could not delete job", nil)
 			return
@@ -77,8 +97,21 @@ func (a *App) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (a *App) removeJobFiles(id string) {
-	_ = os.RemoveAll(storage.UploadDir(a.Config.UploadDir, id))
-	_ = os.RemoveAll(storage.OutputDir(a.Config.OutputDir, id))
-	_ = os.RemoveAll(storage.TempDir(a.Config.TempDir, id))
+func (a *App) removeJobFiles(ctx context.Context, job *domain.Job) {
+	if job == nil {
+		return
+	}
+	_ = os.RemoveAll(storage.UploadDir(a.Config.UploadDir, job.ID))
+	_ = os.RemoveAll(storage.OutputDir(a.Config.OutputDir, job.ID))
+	_ = os.RemoveAll(storage.TempDir(a.Config.TempDir, job.ID))
+	if a.Store != nil && a.Store.String() == "s3" {
+		if job.OutputPath != "" {
+			_ = a.Store.Delete(ctx, job.OutputPath)
+		}
+		for _, out := range job.Outputs {
+			if out.Key != "" {
+				_ = a.Store.Delete(ctx, out.Key)
+			}
+		}
+	}
 }

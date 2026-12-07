@@ -52,10 +52,16 @@ func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
 
 	if a.Store.String() == "s3" {
 		// Object-storage backend: stream the object straight to the client.
+		cw := &countingWriter{w: w}
 		w.Header().Set("ETag", `"sha256:`+job.OutputSHA256+`"`)
-		n, err := a.Store.Download(r.Context(), job.OutputPath, w)
+		n, err := a.Store.Download(r.Context(), job.OutputPath, cw)
 		if err != nil {
 			a.Logger.Error("download_failed", "job_id", job.ID, "key", job.OutputPath, "error", err)
+			if cw.wrote == 0 {
+				w.Header().Del("Content-Disposition")
+				w.Header().Del("ETag")
+				httpx.Fail(w, r, http.StatusBadGateway, "storage_error", "Could not download output", nil)
+			}
 			return
 		}
 		a.Logger.Info("download_completed",
@@ -82,4 +88,15 @@ func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
 	a.Logger.Info("download_completed",
 		"request_id", httpx.RequestIDFrom(r.Context()),
 		"job_id", job.ID, "key_prefix", key.KeyPrefix, "bytes", info.Size())
+}
+
+type countingWriter struct {
+	w     http.ResponseWriter
+	wrote int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.wrote += int64(n)
+	return n, err
 }

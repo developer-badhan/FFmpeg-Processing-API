@@ -12,6 +12,13 @@ import (
 	"github.com/developer-badhan/ffmpeg-api/internal/domain"
 )
 
+// TimestampLayout is a fixed-width UTC RFC3339 format with 9 fractional digits
+// so SQLite lexicographical TEXT comparisons match chronological order.
+const TimestampLayout = "2006-01-02T15:04:05.000000000Z"
+
+// FormatTime formats t in UTC using TimestampLayout.
+func FormatTime(t time.Time) string { return t.UTC().Format(TimestampLayout) }
+
 // Jobs is the durable job queue repository.
 type Jobs struct{ db *sql.DB }
 
@@ -161,7 +168,7 @@ func (s *Jobs) Get(ctx context.Context, id string) (*domain.Job, error) {
 	return scanJob(row)
 }
 
-// GetOwned returns a job if it belongs to keyID or is an unowned signed job (api_key_id IS NULL).
+// GetOwned returns a job if it belongs to keyID or is a signed job (api_key_id IS NULL).
 func (s *Jobs) GetOwned(ctx context.Context, id string, keyID int64) (*domain.Job, error) {
 	row := s.db.QueryRowContext(ctx,
 		"SELECT "+JobColumns+" FROM jobs WHERE id = ? AND (api_key_id = ? OR api_key_id IS NULL)",
@@ -170,14 +177,18 @@ func (s *Jobs) GetOwned(ctx context.Context, id string, keyID int64) (*domain.Jo
 }
 
 // ClaimOne atomically claims the oldest eligible queued job.
-func (s *Jobs) ClaimOne(ctx context.Context, workerID string) (*domain.Job, error) {
+func (s *Jobs) ClaimOne(ctx context.Context, workerID string, signedConcurrency ...int) (*domain.Job, error) {
+	signedLimit := 1
+	if len(signedConcurrency) > 0 && signedConcurrency[0] > 0 {
+		signedLimit = signedConcurrency[0]
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := FormatTime(time.Now())
 	row := tx.QueryRowContext(ctx, `
 		UPDATE jobs
 		SET status = 'processing', worker_id = ?, started_at = ?,
@@ -191,7 +202,7 @@ func (s *Jobs) ClaimOne(ctx context.Context, workerID string) (*domain.Job, erro
 					(SELECT COUNT(*) FROM jobs p
 					   WHERE COALESCE(p.api_key_id, 0) = COALESCE(j.api_key_id, 0)
 					     AND p.status IN ('downloading','probing','processing','uploading'))
-					< CASE WHEN j.api_key_id IS NULL OR j.api_key_id = 0 THEN 1
+					< CASE WHEN j.api_key_id IS NULL OR j.api_key_id = 0 THEN ?
 						   ELSE (SELECT k2.max_concurrent_jobs FROM api_keys k2 WHERE k2.id = j.api_key_id)
 					  END
 				)
@@ -200,7 +211,7 @@ func (s *Jobs) ClaimOne(ctx context.Context, workerID string) (*domain.Job, erro
 		)
 		AND status = 'queued'
 		RETURNING `+JobColumns,
-		workerID, now, now,
+		workerID, now, now, signedLimit,
 	)
 
 	j, err := scanJob(row)
@@ -235,7 +246,7 @@ func (s *Jobs) UpdateProgress(ctx context.Context, id, workerID string, progress
 
 // Heartbeat refreshes the worker liveness timestamp.
 func (s *Jobs) Heartbeat(ctx context.Context, id, workerID string) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := FormatTime(time.Now())
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE jobs SET heartbeat_at = ? WHERE id = ? AND worker_id = ? AND status IN ('downloading','probing','processing','uploading')`,
 		now, id, workerID)
@@ -289,7 +300,7 @@ func (s *Jobs) MarkCompleted(ctx context.Context, id, workerID string, outputs [
 		WHERE id = ? AND worker_id = ? AND status IN ('processing','uploading')`,
 		string(outputJSON), outPath, outSize, outMIME, outSHA, outName,
 		probeDur, probeCodec, probeW, probeH, probeBitrate, probeAudio,
-		now.Format(time.RFC3339Nano), now.Add(retention).Format(time.RFC3339Nano),
+		FormatTime(now), FormatTime(now.Add(retention)),
 		id, workerID)
 	return err
 }
@@ -303,23 +314,23 @@ func (s *Jobs) MarkFailed(ctx context.Context, id, workerID, code, message strin
 		    worker_id = NULL, finished_at = ?, expires_at = ?
 		WHERE id = ? AND worker_id = ? AND status IN ('downloading','probing','processing','uploading')`,
 		code, message, exitCode,
-		now.Format(time.RFC3339Nano), now.Add(retention).Format(time.RFC3339Nano),
+		FormatTime(now), FormatTime(now.Add(retention)),
 		id, workerID)
 	return err
 }
 
-// MarkCanceled records a canceled job.
+// MarkCanceled records a canceled job owned by workerID.
 func (s *Jobs) MarkCanceled(ctx context.Context, id, workerID string, retention time.Duration) error {
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE jobs SET status = 'canceled', worker_id = NULL,
 		    finished_at = ?, expires_at = ?, progress = 0
-		WHERE id = ? AND status IN ('queued','downloading','probing','processing','uploading')`,
-		now.Format(time.RFC3339Nano), now.Add(retention).Format(time.RFC3339Nano), id)
+		WHERE id = ? AND worker_id = ? AND status IN ('queued','downloading','probing','processing','uploading')`,
+		FormatTime(now), FormatTime(now.Add(retention)), id, workerID)
 	return err
 }
 
-// RequestCancel sets the durable cancellation flag.
+// RequestCancel sets the durable cancellation flag for a job owned by keyID or a signed job.
 func (s *Jobs) RequestCancel(ctx context.Context, id string, keyID int64) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE jobs SET cancel_requested = 1
@@ -328,13 +339,28 @@ func (s *Jobs) RequestCancel(ctx context.Context, id string, keyID int64) error 
 	return err
 }
 
-// CancelQueued immediately cancels a queued job.
-func (s *Jobs) CancelQueued(ctx context.Context, id string, keyID int64, retention time.Duration) error {
+// CancelQueued immediately cancels a queued job owned by keyID or a signed job.
+// It returns true if a queued row was actually updated.
+func (s *Jobs) CancelQueued(ctx context.Context, id string, keyID int64, retention time.Duration) (bool, error) {
+	now := time.Now().UTC()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE jobs SET status = 'canceled', finished_at = ?, expires_at = ?, progress = 0
+		WHERE id = ? AND (api_key_id = ? OR api_key_id IS NULL) AND status = 'queued'`,
+		FormatTime(now), FormatTime(now.Add(retention)), id, keyID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// CancelQueuedSystem immediately cancels an expired queued job regardless of owner.
+func (s *Jobs) CancelQueuedSystem(ctx context.Context, id string, retention time.Duration) error {
 	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE jobs SET status = 'canceled', finished_at = ?, expires_at = ?, progress = 0
-		WHERE id = ? AND (api_key_id = ? OR api_key_id IS NULL) AND status = 'queued'`,
-		now.Format(time.RFC3339Nano), now.Add(retention).Format(time.RFC3339Nano), id, keyID)
+		WHERE id = ? AND status = 'queued'`,
+		FormatTime(now), FormatTime(now.Add(retention)), id)
 	return err
 }
 
@@ -357,7 +383,7 @@ func (s *Jobs) CountGlobal(ctx context.Context) (int, error) {
 
 // RecoverStale requeues stale active jobs.
 func (s *Jobs) RecoverStale(ctx context.Context, staleBefore time.Time, maxAttempts int, retention time.Duration) error {
-	cutoff := staleBefore.UTC().Format(time.RFC3339Nano)
+	cutoff := FormatTime(staleBefore)
 	now := time.Now().UTC()
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE jobs
@@ -373,7 +399,7 @@ func (s *Jobs) RecoverStale(ctx context.Context, staleBefore time.Time, maxAttem
 		    error_message = 'Processing worker stopped unexpectedly',
 		    worker_id = NULL, finished_at = ?, expires_at = ?
 		WHERE status IN ('downloading','probing','processing','uploading') AND heartbeat_at < ? AND attempts >= ?`,
-		now.Format(time.RFC3339Nano), now.Add(retention).Format(time.RFC3339Nano),
+		FormatTime(now), FormatTime(now.Add(retention)),
 		cutoff, maxAttempts)
 	return err
 }
@@ -388,9 +414,15 @@ func (s *Jobs) RequeueOwned(ctx context.Context, workerID string) error {
 	return err
 }
 
-// Delete removes a job row.
+// Delete removes a job row (used by system retention cleanup).
 func (s *Jobs) Delete(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, id)
+	return err
+}
+
+// DeleteOwned removes a job row if owned by keyID or if it is a signed job.
+func (s *Jobs) DeleteOwned(ctx context.Context, id string, keyID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND (api_key_id = ? OR api_key_id IS NULL)`, id, keyID)
 	return err
 }
 
@@ -401,8 +433,8 @@ func (s *Jobs) ListExpired(ctx context.Context, now time.Time) ([]*domain.Job, e
 		WHERE (status IN ('completed','failed','canceled') AND expires_at < ?
 		       AND files_deleted_at IS NULL)
 		   OR (status = 'queued' AND created_at < ?)`,
-		now.UTC().Format(time.RFC3339Nano),
-		now.UTC().Add(-24*time.Hour).Format(time.RFC3339Nano))
+		FormatTime(now),
+		FormatTime(now.Add(-24*time.Hour)))
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +454,7 @@ func (s *Jobs) ListExpired(ctx context.Context, now time.Time) ([]*domain.Job, e
 func (s *Jobs) ListForCleanup(ctx context.Context, cutoff time.Time) ([]*domain.Job, error) {
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT "+JobColumns+" FROM jobs WHERE status IN ('completed','failed','canceled') AND finished_at < ?",
-		cutoff.UTC().Format(time.RFC3339Nano))
+		FormatTime(cutoff))
 	if err != nil {
 		return nil, err
 	}
@@ -443,6 +475,6 @@ func (s *Jobs) MarkFilesDeleted(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE jobs SET files_deleted_at = ?, output_path = NULL,
 		    output_size = 0, output_name = '', outputs = '[]' WHERE id = ?`,
-		time.Now().UTC().Format(time.RFC3339Nano), id)
+		FormatTime(time.Now()), id)
 	return err
 }

@@ -122,6 +122,7 @@ func (Thumbnail) ArgsAt(inputPath, outputPath string, index int, opts domain.Val
 	case "webp":
 		args = append(args, "-c:v", "libwebp", "-quality", "80")
 	}
+	args = append(args, "-map_metadata", "-1")
 	return append(args, outputPath), nil // png needs no extra codec flags
 }
 

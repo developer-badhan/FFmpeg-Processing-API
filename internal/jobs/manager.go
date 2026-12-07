@@ -22,13 +22,16 @@ const (
 // Manager owns the worker pool, stale-job recovery and the cancellation
 // registry. One binary can run a manager in-process (serve) or alone (worker).
 type Manager struct {
-	cfg      *config.Config
-	logger   *slog.Logger
-	repo     *db.Jobs
-	registry *registry
-	runner   *runner
-	workerID string
-	wg       sync.WaitGroup
+	cfg       *config.Config
+	logger    *slog.Logger
+	repo      *db.Jobs
+	registry  *registry
+	runner    *runner
+	workerID  string
+	wg        sync.WaitGroup
+	bgWG      sync.WaitGroup
+	jobCtx    context.Context
+	jobCancel context.CancelFunc
 }
 
 // NewManager builds a manager with a unique worker identity.
@@ -48,10 +51,14 @@ func (m *Manager) Start(ctx context.Context) {
 	m.logger.Info("worker_pool_starting",
 		"worker_id", m.workerID, "concurrency", m.cfg.WorkerConcurrency)
 
+	m.jobCtx, m.jobCancel = context.WithCancel(context.Background())
+
 	if err := m.recoverStale(ctx); err != nil {
 		m.logger.Warn("initial_stale_recovery_failed", "error", err)
 	}
+	m.bgWG.Add(1)
 	go func() {
+		defer m.bgWG.Done()
 		ticker := time.NewTicker(staleCheckInterval)
 		defer ticker.Stop()
 		for {
@@ -76,8 +83,10 @@ func (m *Manager) loop(ctx context.Context, index int) {
 		if ctx.Err() != nil {
 			return
 		}
-		job, err := m.repo.ClaimOne(ctx, m.workerID)
+		m.wg.Add(1)
+		job, err := m.repo.ClaimOne(ctx, m.workerID, m.cfg.WorkerConcurrency)
 		if err != nil {
+			m.wg.Done()
 			if ctx.Err() != nil {
 				return
 			}
@@ -86,13 +95,13 @@ func (m *Manager) loop(ctx context.Context, index int) {
 			continue
 		}
 		if job == nil {
+			m.wg.Done()
 			m.sleep(ctx)
 			continue
 		}
 		m.logger.Info("job_claimed", "job_id", job.ID, "profile", job.Profile,
 			"attempt", job.Attempts)
-		m.wg.Add(1)
-		outcome := m.runner.run(ctx, job)
+		outcome := m.runner.run(m.jobCtx, job)
 		m.wg.Done()
 		m.logger.Info("job_finished", "job_id", job.ID, "outcome", outcome)
 	}
@@ -124,8 +133,10 @@ func (m *Manager) Cancel(jobID string) bool {
 	return m.registry.cancel(jobID)
 }
 
-// Wait blocks until all running jobs finish or ctx is canceled.
+// Wait blocks until all running jobs finish or ctx is canceled. If ctx expires
+// first, active job contexts are canceled and Wait waits briefly for cleanup.
 func (m *Manager) Wait(ctx context.Context) bool {
+	m.bgWG.Wait()
 	done := make(chan struct{})
 	go func() {
 		m.wg.Wait()
@@ -133,8 +144,15 @@ func (m *Manager) Wait(ctx context.Context) bool {
 	}()
 	select {
 	case <-done:
+		if m.jobCancel != nil {
+			m.jobCancel()
+		}
 		return true
 	case <-ctx.Done():
+		if m.jobCancel != nil {
+			m.jobCancel()
+		}
+		<-done
 		return false
 	}
 }
