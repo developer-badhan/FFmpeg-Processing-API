@@ -185,34 +185,39 @@ All JSON responses follow the standard envelope:
 
 ### Quick Curl Examples
 
-```bash
-BASE="http://127.0.0.1:8080"
-KEY="ffk_your_generated_key_here"
+Each command below is self-contained (with literal URLs) so you can paste it directly into **Git Bash**, **macOS/Linux**, or **Bruno / Postman (Import cURL)**.
 
+> If you don't have a sample file yet, run `./scripts/gen-fixtures.sh` to create `testdata/sample.mp4`.
+
+```bash
 # 1. Health & readiness
-curl -fsS "$BASE/healthz"
-curl -fsS "$BASE/readyz"
+curl -X GET "http://127.0.0.1:8080/healthz"
+curl -X GET "http://127.0.0.1:8080/readyz"
 
 # 2. Probe a local file
-curl -fsS -X POST "$BASE/api/v1/probe" \
-  -H "Authorization: Bearer $KEY" \
+curl -X POST "http://127.0.0.1:8080/api/v1/probe" \
+  -H "Authorization: Bearer ffk_your_generated_key_here" \
   -F "file=@testdata/sample.mp4"
 
-# 3. Submit a multipart compression job
-JOB_ID=$(curl -fsS -X POST "$BASE/api/v1/jobs" \
-  -H "Authorization: Bearer $KEY" \
+# 3. Submit a multipart compression job (copy data.job_id from the response)
+curl -X POST "http://127.0.0.1:8080/api/v1/jobs" \
+  -H "Authorization: Bearer ffk_your_generated_key_here" \
   -F "file=@testdata/sample.mp4" \
   -F "profile=video.compress" \
-  -F 'options={"codec":"h264","crf":28,"resolution":"480p"}' | jq -r '.data.job_id')
+  -F 'options={"codec":"h264","crf":28,"resolution":"480p"}'
 
 # 4. Poll job status
-curl -fsS "$BASE/v1/jobs/$JOB_ID" -H "Authorization: Bearer $KEY"
+curl -X GET "http://127.0.0.1:8080/v1/jobs/job_your_job_id_here" \
+  -H "Authorization: Bearer ffk_your_generated_key_here"
 
 # 5. Download completed output (supports Range)
-curl -fsS "$BASE/v1/jobs/$JOB_ID/download" -H "Authorization: Bearer $KEY" -o output.mp4
+curl -X GET "http://127.0.0.1:8080/v1/jobs/job_your_job_id_here/download" \
+  -H "Authorization: Bearer ffk_your_generated_key_here" \
+  -o output.mp4
 
 # 6. Delete job
-curl -i -X DELETE "$BASE/v1/jobs/$JOB_ID" -H "Authorization: Bearer $KEY"
+curl -X DELETE "http://127.0.0.1:8080/v1/jobs/job_your_job_id_here" \
+  -H "Authorization: Bearer ffk_your_generated_key_here"
 ```
 
 ### Postman Setup Tips
