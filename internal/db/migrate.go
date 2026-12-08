@@ -127,6 +127,10 @@ var canonicalJobsColumns = []columnSpec{
 	{"expires_at", "TEXT NOT NULL"},
 	{"files_deleted_at", "TEXT"},
 	{"idempotency_key", "TEXT"},
+	{"loudness_lufs", "REAL"},
+	{"probe_sample_rate", "INTEGER"},
+	{"probe_channels", "INTEGER"},
+	{"output_rel_prefix", "TEXT NOT NULL DEFAULT ''"},
 }
 
 const canonicalJobsCreateSQL = `
@@ -175,7 +179,11 @@ CREATE TABLE jobs_new (
     finished_at         TEXT,
     expires_at          TEXT NOT NULL,
     files_deleted_at    TEXT,
-    idempotency_key     TEXT
+    idempotency_key     TEXT,
+    loudness_lufs       REAL,
+    probe_sample_rate   INTEGER,
+    probe_channels      INTEGER,
+    output_rel_prefix   TEXT NOT NULL DEFAULT ''
 )`
 
 const jobsIndexesSQL = `

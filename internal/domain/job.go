@@ -32,16 +32,20 @@ type Job struct {
 	InputKey     string
 	InputPath    string // relative to upload root (for backward compat)
 	OutputPrefix string
-	OutputPath   string // relative to output root (for backward compat)
-	OutputName   string
-	OutputMIME   string
-	OutputSHA256 string
-	OutputSize   int64
-	CallbackURL  string
-	CallbackID   string // optional identifier resolved through allowlist
-	Status       JobStatus
-	Progress     int
-	OptionsJSON  string
+	// OutputRelPrefix is the effective per-job output prefix relative to the
+	// configured output/streams root (e.g. the Musix song uuid for audio.hls
+	// re-processing). Empty means "use the job ID".
+	OutputRelPrefix string
+	OutputPath      string // relative to output root (for backward compat)
+	OutputName      string
+	OutputMIME      string
+	OutputSHA256    string
+	OutputSize      int64
+	CallbackURL     string
+	CallbackID      string // optional identifier resolved through allowlist
+	Status          JobStatus
+	Progress        int
+	OptionsJSON     string
 
 	InputSize       int64
 	InputSHA256     string
@@ -53,6 +57,9 @@ type Job struct {
 	ProbeHeight       int
 	ProbeBitRate      int64
 	ProbeAudioStreams int
+	ProbeSampleRate   int
+	ProbeChannels     int
+	LoudnessLUFS      *float64
 
 	Outputs      []Output
 	ErrorCode    string
@@ -68,6 +75,18 @@ type Job struct {
 	HeartbeatAt string
 	FinishedAt  string
 	ExpiresAt   string
+}
+
+// EffectiveOutputPrefix returns the per-job output prefix: the explicit
+// output_rel_prefix when set, otherwise the job ID.
+func (j *Job) EffectiveOutputPrefix() string {
+	if j == nil {
+		return ""
+	}
+	if j.OutputRelPrefix != "" {
+		return j.OutputRelPrefix
+	}
+	return j.ID
 }
 
 // Output is a single output entry recorded on a completed job.

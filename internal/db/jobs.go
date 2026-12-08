@@ -32,7 +32,8 @@ var JobColumns = `id, api_key_id, profile, operation, config, bucket, input_pref
 	input_size, input_sha256, input_duration_ms,
 	probe_duration, probe_codec, probe_width, probe_height, probe_bitrate, probe_audio_streams,
 	outputs, error_code, error_message, exit_code, attempts, cancel_requested, worker_id,
-	created_at, started_at, heartbeat_at, finished_at, expires_at`
+	created_at, started_at, heartbeat_at, finished_at, expires_at,
+	loudness_lufs, probe_sample_rate, probe_channels, output_rel_prefix`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -54,6 +55,9 @@ func scanJob(row scanner) (*domain.Job, error) {
 	var errorCode, errorMessage, workerID sql.NullString
 	var exitCode sql.NullInt64
 	var outputsStr sql.NullString
+	var loudnessLUFS sql.NullFloat64
+	var probeSampleRate, probeChannels sql.NullInt64
+	var outputRelPrefix sql.NullString
 
 	err := row.Scan(
 		&j.ID, &apiKeyID, &j.Profile, &j.Operation, &j.Config, &j.Bucket, &j.InputPrefix, &j.InputKey, &j.InputPath,
@@ -63,6 +67,7 @@ func scanJob(row scanner) (*domain.Job, error) {
 		&probeDuration, &probeCodec, &probeWidth, &probeHeight, &probeBitRate, &probeAudioStreams,
 		&outputsStr, &errorCode, &errorMessage, &exitCode, &attempts, &cancelRequested, &workerID,
 		&j.CreatedAt, &startedAt, &heartbeatAt, &finishedAt, &j.ExpiresAt,
+		&loudnessLUFS, &probeSampleRate, &probeChannels, &outputRelPrefix,
 	)
 	if err != nil {
 		return nil, err
@@ -112,6 +117,13 @@ func scanJob(row scanner) (*domain.Job, error) {
 	j.CancelRequested = cancelRequested == 1
 	j.WorkerID = workerID.String
 	j.StartedAt, j.HeartbeatAt, j.FinishedAt = startedAt.String, heartbeatAt.String, finishedAt.String
+	if loudnessLUFS.Valid {
+		v := loudnessLUFS.Float64
+		j.LoudnessLUFS = &v
+	}
+	j.ProbeSampleRate = int(probeSampleRate.Int64)
+	j.ProbeChannels = int(probeChannels.Int64)
+	j.OutputRelPrefix = outputRelPrefix.String
 	return &j, nil
 }
 
@@ -147,14 +159,14 @@ func (s *Jobs) Insert(ctx context.Context, j *domain.Job) error {
 			output_prefix, callback_url, callback_id, status, progress, options_json,
 			input_size, input_sha256, input_duration_ms,
 			probe_duration, probe_codec, probe_width, probe_height, probe_bitrate, probe_audio_streams,
-			outputs, created_at, expires_at, idempotency_key)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			outputs, created_at, expires_at, idempotency_key, output_rel_prefix)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.ID, apiKeyID, j.Profile, j.Operation, configStr, j.Bucket, j.InputPrefix, j.InputKey, j.InputPath,
 		j.OutputPrefix, j.CallbackURL, j.CallbackID, string(domain.StatusQueued), j.Progress, optionsStr,
 		j.InputSize, j.InputSHA256, j.InputDurationMS,
 		j.ProbeDuration, j.ProbeCodec, j.ProbeWidth, j.ProbeHeight, j.ProbeBitRate, j.ProbeAudioStreams,
 		"[]",
-		j.CreatedAt, j.ExpiresAt, nil,
+		j.CreatedAt, j.ExpiresAt, nil, j.OutputRelPrefix,
 	)
 	if err != nil {
 		return fmt.Errorf("insert job: %w", err)
@@ -254,7 +266,7 @@ func (s *Jobs) Heartbeat(ctx context.Context, id, workerID string) error {
 }
 
 // MarkCompleted records a successful result (both multi-output JSON and legacy primary output fields).
-func (s *Jobs) MarkCompleted(ctx context.Context, id, workerID string, outputs []domain.Output, probe *domain.ProbeResult, retention time.Duration) error {
+func (s *Jobs) MarkCompleted(ctx context.Context, id, workerID string, outputs []domain.Output, probe *domain.ProbeResult, retention time.Duration, loudness ...*float64) error {
 	now := time.Now().UTC()
 	outputJSON, err := json.Marshal(outputs)
 	if err != nil {
@@ -275,6 +287,7 @@ func (s *Jobs) MarkCompleted(ctx context.Context, id, workerID string, outputs [
 	var probeCodec string
 	var probeW, probeH, probeAudio int
 	var probeBitrate int64
+	var probeSampleRate, probeChannels int
 	if probe != nil {
 		probeDur = probe.DurationSeconds
 		probeBitrate = probe.BitRate
@@ -286,6 +299,14 @@ func (s *Jobs) MarkCompleted(ctx context.Context, id, workerID string, outputs [
 		} else if probe.Audio != nil {
 			probeCodec = probe.Audio.Codec
 		}
+		if probe.Audio != nil {
+			probeSampleRate = probe.Audio.SampleRate
+			probeChannels = probe.Audio.Channels
+		}
+	}
+	var loudnessVal any
+	if len(loudness) > 0 && loudness[0] != nil {
+		loudnessVal = *loudness[0]
 	}
 
 	_, err = s.db.ExecContext(ctx, `
@@ -294,12 +315,14 @@ func (s *Jobs) MarkCompleted(ctx context.Context, id, workerID string, outputs [
 		    outputs = ?, output_path = ?, output_size = ?, output_mime = ?,
 		    output_sha256 = ?, output_name = ?,
 		    probe_duration = ?, probe_codec = ?, probe_width = ?, probe_height = ?,
-		    probe_bitrate = ?, probe_audio_streams = ?,
+		    probe_bitrate = ?, probe_audio_streams = ?, probe_sample_rate = ?, probe_channels = ?,
+		    loudness_lufs = ?,
 		    error_code = NULL, error_message = NULL,
 		    worker_id = NULL, finished_at = ?, expires_at = ?
 		WHERE id = ? AND worker_id = ? AND status IN ('processing','uploading')`,
 		string(outputJSON), outPath, outSize, outMIME, outSHA, outName,
-		probeDur, probeCodec, probeW, probeH, probeBitrate, probeAudio,
+		probeDur, probeCodec, probeW, probeH, probeBitrate, probeAudio, probeSampleRate, probeChannels,
+		loudnessVal,
 		FormatTime(now), FormatTime(now.Add(retention)),
 		id, workerID)
 	return err
@@ -424,6 +447,17 @@ func (s *Jobs) Delete(ctx context.Context, id string) error {
 func (s *Jobs) DeleteOwned(ctx context.Context, id string, keyID int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM jobs WHERE id = ? AND (api_key_id = ? OR api_key_id IS NULL)`, id, keyID)
 	return err
+}
+
+// ExistsOutputPrefix reports whether any job row references the given
+// streams output prefix (explicit output_rel_prefix, or the job ID itself
+// for jobs using the default prefix). Used by the orphan sweeper, whose
+// streams directories are named by output prefix rather than job ID.
+func (s *Jobs) ExistsOutputPrefix(ctx context.Context, prefix string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM jobs WHERE output_rel_prefix = ? OR id = ?`, prefix, prefix).Scan(&n)
+	return n > 0, err
 }
 
 // ListExpired returns terminal jobs whose outputs have expired and stale queued jobs.

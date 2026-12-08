@@ -97,6 +97,41 @@ func TestMarkCompletedSetsExpiresAt(t *testing.T) {
 	}
 }
 
+func TestMarkCompletedStoresLoudnessAndProbeAudio(t *testing.T) {
+	ctx := context.Background()
+	repo, _, keyID := setupJobs(t)
+	job := newJob("job_loud", keyID)
+	job.OutputRelPrefix = "song-uuid-1"
+	if err := repo.Insert(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ClaimOne(ctx, "worker_1"); err != nil {
+		t.Fatal(err)
+	}
+	loud := -14.25
+	probe := &domain.ProbeResult{DurationSeconds: 12.5, Audio: &domain.AudioStream{Codec: "mp3", SampleRate: 44100, Channels: 2}}
+	if err := repo.MarkCompleted(ctx, "job_loud", "worker_1",
+		[]domain.Output{{Key: "song-uuid-1/master.m3u8"}}, probe, time.Hour, &loud); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Get(ctx, "job_loud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LoudnessLUFS == nil || *got.LoudnessLUFS != loud {
+		t.Fatalf("loudness = %v, want %v", got.LoudnessLUFS, loud)
+	}
+	if got.ProbeSampleRate != 44100 || got.ProbeChannels != 2 {
+		t.Fatalf("probe audio = %d/%d, want 44100/2", got.ProbeSampleRate, got.ProbeChannels)
+	}
+	if got.OutputRelPrefix != "song-uuid-1" || got.EffectiveOutputPrefix() != "song-uuid-1" {
+		t.Fatalf("output prefix = %q/%q", got.OutputRelPrefix, got.EffectiveOutputPrefix())
+	}
+	if ok, err := repo.ExistsOutputPrefix(ctx, "song-uuid-1"); err != nil || !ok {
+		t.Fatalf("ExistsOutputPrefix = %v, %v; want true", ok, err)
+	}
+}
+
 func TestRecoverStaleRequeuesEligibleJob(t *testing.T) {
 	ctx := context.Background()
 	repo, _, keyID := setupJobs(t)
