@@ -72,6 +72,11 @@ func (c *Cleanup) Run(ctx context.Context) Summary {
 			n, bytes := removeJobDir(c.cfg.OutputDir, job.ID)
 			s.FilesDeleted += n
 			s.BytesReclaimed += bytes
+			if job.Profile == "audio.hls" {
+				n, bytes := removeJobDir(c.cfg.StreamsDir, job.EffectiveOutputPrefix())
+				s.FilesDeleted += n
+				s.BytesReclaimed += bytes
+			}
 		}
 		if err := c.repo.MarkFilesDeleted(ctx, job.ID); err != nil {
 			s.Errors++
@@ -88,6 +93,11 @@ func (c *Cleanup) Run(ctx context.Context) Summary {
 	for _, job := range oldRows {
 		for _, root := range []string{c.cfg.UploadDir, c.cfg.OutputDir, c.cfg.TempDir} {
 			n, bytes := removeJobDir(root, job.ID)
+			s.FilesDeleted += n
+			s.BytesReclaimed += bytes
+		}
+		if job.Profile == "audio.hls" {
+			n, bytes := removeJobDir(c.cfg.StreamsDir, job.EffectiveOutputPrefix())
 			s.FilesDeleted += n
 			s.BytesReclaimed += bytes
 		}
@@ -117,12 +127,14 @@ func (c *Cleanup) Run(ctx context.Context) Summary {
 
 func (c *Cleanup) sweepOrphans(ctx context.Context, s *Summary) {
 	roots := []struct {
-		path   string
-		maxAge time.Duration
+		path     string
+		maxAge   time.Duration
+		byPrefix bool // streams dirs are named by output prefix, not job ID
 	}{
-		{c.cfg.UploadDir, time.Hour},
-		{c.cfg.OutputDir, time.Hour},
-		{c.cfg.TempDir, 6 * time.Hour},
+		{c.cfg.UploadDir, time.Hour, false},
+		{c.cfg.OutputDir, time.Hour, false},
+		{c.cfg.StreamsDir, time.Hour, true},
+		{c.cfg.TempDir, 6 * time.Hour, false},
 	}
 	for _, root := range roots {
 		entries, err := os.ReadDir(root.path)
@@ -139,9 +151,16 @@ func (c *Cleanup) sweepOrphans(ctx context.Context, s *Summary) {
 			if err != nil || time.Since(info.ModTime()) < root.maxAge {
 				continue
 			}
-			_, err = c.repo.Get(ctx, id)
-			if err == nil || !errors.Is(err, sql.ErrNoRows) {
-				continue // still has a job row, or a transient DB error
+			if root.byPrefix {
+				exists, err := c.repo.ExistsOutputPrefix(ctx, id)
+				if err != nil || exists {
+					continue // referenced by a job row, or a transient DB error
+				}
+			} else {
+				_, err = c.repo.Get(ctx, id)
+				if err == nil || !errors.Is(err, sql.ErrNoRows) {
+					continue // still has a job row, or a transient DB error
+				}
 			}
 			n, bytes := removeJobDir(root.path, id)
 			s.FilesDeleted += n

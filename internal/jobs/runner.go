@@ -2,12 +2,16 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/developer-badhan/ffmpeg-api/internal/config"
@@ -59,6 +63,11 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 	outputRoot, err := filepath.Abs(r.cfg.OutputDir)
 	if err != nil {
 		r.fail(job, "internal_error", "Could not resolve output root", 0, "")
+		return outcomeFailed
+	}
+	streamsRoot, err := filepath.Abs(r.cfg.StreamsDir)
+	if err != nil {
+		r.fail(job, "internal_error", "Could not resolve streams root", 0, "")
 		return outcomeFailed
 	}
 
@@ -143,6 +152,7 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 		Video:     r.cfg.Timeout("video"),
 		Audio:     r.cfg.Timeout("audio"),
 		Thumbnail: r.cfg.Timeout("thumbnail"),
+		HLS:       r.cfg.Timeout("hls"),
 	}
 	runCtx, cancel := context.WithTimeout(jobCtx, profile.Timeout(timeouts))
 	defer cancel()
@@ -190,6 +200,10 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 		}
 		lastProgress = time.Now()
 		_ = r.repo.UpdateProgress(watchCtx, job.ID, job.WorkerID, pct)
+	}
+
+	if dp, ok := profile.(domain.DirectoryProfile); ok {
+		return r.finishDirectoryJob(ctx, runCtx, job, dp, opts, probe, inputPath, tempDir, streamsRoot, report)
 	}
 
 	ext := profile.OutputExtension(opts)
@@ -305,6 +319,277 @@ func (r *runner) run(ctx context.Context, job *domain.Job) outcome {
 		"input_bytes", job.InputSize, "output_bytes", size,
 		"duration_ms", time.Since(started).Milliseconds())
 	return outcomeCompleted
+}
+
+// finishDirectoryJob executes a DirectoryProfile job (audio.hls): one FFmpeg
+// pass per quality into a staging tree, optional waveform/loudness passes,
+// master playlist generation, tree validation, then atomic publish of the
+// whole tree (local move under the streams root, or per-file S3 upload).
+func (r *runner) finishDirectoryJob(ctx, runCtx context.Context, job *domain.Job, dp domain.DirectoryProfile, opts domain.ValidatedOptions, probe *domain.ProbeResult, inputPath, tempDir, streamsRoot string, report func(int)) outcome {
+	ffmpeg := &media.Runner{Binary: r.cfg.FFMPEGBinary, Logger: r.logger}
+	qualities := dp.Qualities(opts)
+	includeWaveform := dp.IncludeWaveform(opts)
+	includeLoudness := dp.IncludeLoudness(opts)
+
+	totalSteps := len(qualities)
+	if includeWaveform {
+		totalSteps++
+	}
+	if includeLoudness {
+		totalSteps++
+	}
+	if totalSteps == 0 {
+		totalSteps = 1
+	}
+	step := 0
+	reportStep := func() {
+		step++
+		report(int(float64(step) / float64(totalSteps) * 99))
+	}
+
+	hlsRoot := filepath.Join(tempDir, "hls")
+	if err := os.MkdirAll(hlsRoot, 0o750); err != nil {
+		r.fail(job, "internal_error", "Could not create working directory", 0, "")
+		return outcomeFailed
+	}
+
+	for qi, quality := range qualities {
+		dir := filepath.Join(hlsRoot, quality)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			r.fail(job, "internal_error", "Could not create working directory", 0, "")
+			return outcomeFailed
+		}
+		playlistPath := filepath.Join(dir, "playlist.m3u8")
+		segmentPattern := filepath.Join(dir, "segment_%03d.ts")
+		args, err := dp.ArgsAt(inputPath, playlistPath, segmentPattern, quality, opts)
+		if err != nil {
+			r.fail(job, "processing_failed", "FFmpeg could not process the file", 0, err.Error())
+			return outcomeFailed
+		}
+		stepBase := float64(qi) / float64(totalSteps)
+		stepSpan := 1 / float64(totalSteps)
+		res, err := ffmpeg.Run(runCtx, args, tempDir, func(line string) {
+			us, _, ok := ParseProgressLine(line)
+			if ok && us > 0 {
+				pct := Percent(us, probe.DurationSeconds)
+				report(int((stepBase + float64(pct)/100*stepSpan) * 99))
+			}
+		})
+		if err != nil {
+			return r.handleRunError(ctx, runCtx, job, res, err)
+		}
+		reportStep()
+	}
+
+	// Waveform pass: failures fall back to flat peaks (Musix parity) unless
+	// the job was cancelled or timed out.
+	if includeWaveform {
+		rawPath := filepath.Join(tempDir, "waveform.f32le")
+		waveArgs, werr := dp.WaveformArgs(inputPath, rawPath, opts)
+		var peaks []float64
+		if werr == nil {
+			var res *media.RunResult
+			res, werr = ffmpeg.Run(runCtx, waveArgs, tempDir, nil)
+			if werr != nil && (runCtx.Err() != nil || ctx.Err() != nil) {
+				return r.handleRunError(ctx, runCtx, job, res, werr)
+			}
+		}
+		if werr == nil {
+			peaks, werr = media.ComputePeaks(rawPath, 100)
+		}
+		if werr != nil || len(peaks) == 0 {
+			r.logger.Warn("waveform_fallback", "job_id", job.ID, "error", werr)
+			peaks = make([]float64, 100)
+			for i := range peaks {
+				peaks[i] = 0.5
+			}
+		}
+		body, _ := json.Marshal(map[string]any{"peaks": peaks})
+		if err := os.WriteFile(filepath.Join(hlsRoot, "waveform.json"), body, 0o640); err != nil {
+			r.fail(job, "internal_error", "Could not write waveform output", 0, "")
+			return outcomeFailed
+		}
+		reportStep()
+	}
+
+	// Loudness pass: failures are non-fatal (loudness simply stays unset).
+	var loudness *float64
+	if includeLoudness {
+		loudRunner := &media.Runner{Binary: r.cfg.FFMPEGBinary, Logger: r.logger, StderrMax: 1 << 16}
+		loudArgs, lerr := dp.LoudnessArgs(inputPath, opts)
+		if lerr == nil {
+			var res *media.RunResult
+			res, lerr = loudRunner.Run(runCtx, loudArgs, tempDir, nil)
+			if lerr != nil && (runCtx.Err() != nil || ctx.Err() != nil) {
+				return r.handleRunError(ctx, runCtx, job, res, lerr)
+			}
+			if lerr != nil {
+				r.logger.Warn("loudness_failed", "job_id", job.ID, "error", lerr)
+			} else if res != nil {
+				loudness = media.ParseLoudnessLUFS(res.StderrTail)
+			}
+		}
+		reportStep()
+	}
+
+	if err := os.WriteFile(filepath.Join(hlsRoot, "master.m3u8"), []byte(dp.MasterPlaylist(opts)), 0o640); err != nil {
+		r.fail(job, "internal_error", "Could not write master playlist", 0, "")
+		return outcomeFailed
+	}
+
+	files, err := storage.ListTree(hlsRoot)
+	if err != nil {
+		r.fail(job, "internal_error", "Could not collect outputs", 0, "")
+		return outcomeFailed
+	}
+	byRel := make(map[string]storage.TreeFile, len(files))
+	for _, f := range files {
+		byRel[f.RelPath] = f
+	}
+	// Validate the complete tree before publishing anything.
+	if _, ok := byRel["master.m3u8"]; !ok {
+		r.fail(job, "processing_failed", "FFmpeg produced no master playlist", 0, "")
+		return outcomeFailed
+	}
+	for _, q := range qualities {
+		if _, ok := byRel[q+"/playlist.m3u8"]; !ok {
+			r.fail(job, "processing_failed", "FFmpeg produced no rendition playlist", 0, "")
+			return outcomeFailed
+		}
+		segments := 0
+		for rel := range byRel {
+			if strings.HasPrefix(rel, q+"/segment_") && strings.HasSuffix(rel, ".ts") {
+				segments++
+			}
+		}
+		if segments == 0 {
+			r.fail(job, "processing_failed", "FFmpeg produced no segments", 0, "")
+			return outcomeFailed
+		}
+	}
+
+	// Deterministic output order: master first (legacy primary output),
+	// then per-quality playlist + segments, then waveform, then any extras.
+	ordered := make([]string, 0, len(files))
+	ordered = append(ordered, "master.m3u8")
+	for _, q := range qualities {
+		ordered = append(ordered, q+"/playlist.m3u8")
+		var segs []string
+		for rel := range byRel {
+			if strings.HasPrefix(rel, q+"/segment_") && strings.HasSuffix(rel, ".ts") {
+				segs = append(segs, rel)
+			}
+		}
+		sortSegmentRels(segs)
+		ordered = append(ordered, segs...)
+	}
+	if _, ok := byRel["waveform.json"]; ok {
+		ordered = append(ordered, "waveform.json")
+	}
+	seen := make(map[string]bool, len(ordered))
+	for _, rel := range ordered {
+		seen[rel] = true
+	}
+	var extras []string
+	for rel := range byRel {
+		if !seen[rel] {
+			extras = append(extras, rel)
+		}
+	}
+	sort.Strings(extras)
+	ordered = append(ordered, extras...)
+
+	effectivePrefix := job.EffectiveOutputPrefix()
+	cloud := r.store != nil && r.store.String() == "s3"
+	outputs := make([]domain.Output, 0, len(ordered))
+	var uploadedKeys []string
+	var totalSize int64
+	for _, rel := range ordered {
+		f := byRel[rel]
+		sha, _, err := storage.FileSHA256(f.AbsPath)
+		if err != nil {
+			r.fail(job, "internal_error", "Could not verify output", 0, err.Error())
+			return outcomeFailed
+		}
+		totalSize += f.Size
+		ct := hlsContentType(rel)
+		var key string
+		if cloud {
+			key = path.Join(r.cfg.OutputPrefix, effectivePrefix, rel)
+			file, err := os.Open(f.AbsPath)
+			if err != nil {
+				r.fail(job, "internal_error", "Could not open output", 0, err.Error())
+				return outcomeFailed
+			}
+			uerr := r.store.Upload(runCtx, key, file, f.Size, ct)
+			_ = file.Close()
+			if uerr != nil {
+				// Roll back partially published objects so a failed job
+				// never leaves a half-visible HLS tree behind.
+				for _, k := range uploadedKeys {
+					_ = r.store.Delete(context.Background(), k)
+				}
+				if runCtx.Err() != nil && ctx.Err() == nil {
+					r.cancel(job)
+					return outcomeCanceled
+				}
+				r.fail(job, "internal_error", "Could not store output", 0, uerr.Error())
+				return outcomeFailed
+			}
+			uploadedKeys = append(uploadedKeys, key)
+		} else {
+			key = path.Join(effectivePrefix, rel)
+		}
+		outputs = append(outputs, domain.Output{
+			Key: key, SizeBytes: f.Size, ContentType: ct, ChecksumSHA256: sha,
+		})
+	}
+	if !cloud {
+		destDir := filepath.Join(streamsRoot, filepath.FromSlash(effectivePrefix))
+		if err := storage.MoveTree(hlsRoot, destDir); err != nil {
+			r.fail(job, "internal_error", "Could not store output", 0, err.Error())
+			return outcomeFailed
+		}
+	}
+
+	retention := time.Duration(r.cfg.JobOutputRetentionHours) * time.Hour
+	if err := r.repo.MarkCompleted(context.Background(), job.ID, job.WorkerID, outputs, probe, retention, loudness); err != nil {
+		r.logger.Error("mark_completed_failed", "job_id", job.ID, "error", err)
+	}
+	if !cloud && job.InputPath != "" {
+		_ = os.Remove(inputPath)
+	}
+	r.notifyCallbackMeta(job, string(domain.StatusCompleted), outputs, probe, loudness, "", "")
+	r.logger.Info("job_completed",
+		"job_id", job.ID, "profile", job.Profile,
+		"input_bytes", job.InputSize, "output_bytes", totalSize,
+		"outputs", len(outputs), "loudness_lufs", loudness)
+	return outcomeCompleted
+}
+
+func hlsContentType(rel string) string {
+	switch {
+	case strings.HasSuffix(rel, ".m3u8"):
+		return "application/vnd.apple.mpegurl"
+	case strings.HasSuffix(rel, ".ts"):
+		return "video/mp2t"
+	case strings.HasSuffix(rel, ".json"):
+		return "application/json"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// sortSegmentRels orders segment paths by their numeric index.
+func sortSegmentRels(rels []string) {
+	num := func(rel string) int {
+		base := rel[strings.LastIndex(rel, "/")+1:]
+		base = strings.TrimPrefix(base, "segment_")
+		base = strings.TrimSuffix(base, ".ts")
+		n, _ := strconv.Atoi(base)
+		return n
+	}
+	sort.Slice(rels, func(i, j int) bool { return num(rels[i]) < num(rels[j]) })
 }
 
 // handleRunError classifies an FFmpeg failure into a terminal state.

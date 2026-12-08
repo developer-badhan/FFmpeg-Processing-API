@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -34,6 +36,10 @@ func MoveOutput(src, destDir, name string) (string, error) {
 		return "", err
 	}
 	dest := filepath.Join(destDir, name)
+	// name may contain subdirectories (e.g. "64k/playlist.m3u8" for HLS trees).
+	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
+		return "", err
+	}
 	if err := os.Rename(src, dest); err == nil {
 		return dest, nil
 	}
@@ -59,6 +65,61 @@ func MoveOutput(src, destDir, name string) (string, error) {
 		return "", err
 	}
 	return dest, os.Remove(src)
+}
+
+// TreeFile is one file found inside a directory tree.
+type TreeFile struct {
+	// RelPath is the slash-separated path relative to the tree root.
+	RelPath string
+	AbsPath string
+	Size    int64
+}
+
+// ListTree returns every regular file under root, sorted by RelPath.
+func ListTree(root string) ([]TreeFile, error) {
+	var files []TreeFile
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		files = append(files, TreeFile{
+			RelPath: filepath.ToSlash(rel),
+			AbsPath: path,
+			Size:    info.Size(),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].RelPath < files[j].RelPath })
+	return files, nil
+}
+
+// MoveTree moves every file under srcRoot into destDir, preserving relative
+// paths (including subdirectories). Falls back to copy per file on EXDEV.
+func MoveTree(srcRoot, destDir string) error {
+	files, err := ListTree(srcRoot)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if _, err := MoveOutput(f.AbsPath, destDir, f.RelPath); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ZipEntry describes one file inside a generated ZIP.

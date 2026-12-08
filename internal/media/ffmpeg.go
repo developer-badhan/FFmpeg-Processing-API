@@ -53,6 +53,8 @@ type RunResult struct {
 type Runner struct {
 	Binary string
 	Logger *slog.Logger
+	// StderrMax bounds the retained stderr tail in bytes. Zero uses 8 KiB.
+	StderrMax int
 }
 
 // Run executes one argv slice in workDir. onLine, when non-nil, receives each
@@ -66,7 +68,11 @@ func (r *Runner) Run(ctx context.Context, args []string, workDir string, onLine 
 	cmd.Cancel = func() error { return cancelGroup(cmd) }
 	cmd.WaitDelay = 10 * time.Second
 
-	stderr := &ringBuffer{max: 8 << 10}
+	stderrMax := r.StderrMax
+	if stderrMax <= 0 {
+		stderrMax = 8 << 10
+	}
+	stderr := &ringBuffer{max: stderrMax}
 	cmd.Stderr = stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

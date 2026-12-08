@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -333,5 +334,71 @@ func TestSignedJobCreateAndPoll(t *testing.T) {
 	if pollResp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(pollResp.Body)
 		t.Fatalf("poll signed job: want 200, got %d: %s", pollResp.StatusCode, raw)
+	}
+}
+
+func TestJobLifecycleAudioHLS(t *testing.T) {
+	srv, key, _ := integrationApp(t)
+	fixture := makeFixture(t)
+	jobID := submitJob(t, srv, key, "audio.hls",
+		`{"qualities":["64k","128k"],"segment_seconds":6,"include_waveform":true,"include_loudness":true}`, fixture)
+	data := waitTerminal(t, srv, key, jobID)
+	if data["status"] != "completed" {
+		t.Fatalf("job did not complete: %+v", data)
+	}
+	rawOutputs, _ := data["outputs"].([]any)
+	if len(rawOutputs) == 0 {
+		t.Fatalf("no outputs recorded: %+v", data)
+	}
+	keys := map[string]bool{}
+	for _, item := range rawOutputs {
+		if m, ok := item.(map[string]any); ok {
+			if k, _ := m["key"].(string); k != "" {
+				keys[k] = true
+			}
+		}
+	}
+	for _, want := range []string{
+		jobID + "/master.m3u8",
+		jobID + "/64k/playlist.m3u8",
+		jobID + "/128k/playlist.m3u8",
+		jobID + "/64k/segment_000.ts",
+		jobID + "/128k/segment_000.ts",
+		jobID + "/waveform.json",
+	} {
+		if !keys[want] {
+			t.Fatalf("missing output %q (have %v)", want, keys)
+		}
+	}
+	if _, ok := data["loudness_lufs"]; !ok {
+		t.Fatalf("loudness_lufs missing from status: %+v", data)
+	}
+	if probe, ok := data["probe"].(map[string]any); !ok || probe["duration_ms"] == nil {
+		t.Fatalf("probe missing from status: %+v", data["probe"])
+	}
+
+	// Master download + per-file segment download via ?path=.
+	download := func(url string) (int, string) {
+		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	status, master := download(srv.URL + "/api/v1/jobs/" + jobID + "/download")
+	if status != http.StatusOK || !strings.Contains(master, "#EXT-X-STREAM-INF:BANDWIDTH=64000") {
+		t.Fatalf("master download: %d %q", status, master)
+	}
+	status, _ = download(srv.URL + "/api/v1/jobs/" + jobID + "/download?path=64k/segment_000.ts")
+	if status != http.StatusOK {
+		t.Fatalf("segment download: want 200, got %d", status)
+	}
+	status, _ = download(srv.URL + "/api/v1/jobs/" + jobID + "/download?path=64k/nope.ts")
+	if status != http.StatusNotFound {
+		t.Fatalf("missing segment: want 404, got %d", status)
 	}
 }

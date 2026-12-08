@@ -109,7 +109,7 @@ func (a *App) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		Profile:         profile.Name(),
 		Status:          domain.StatusQueued,
 		OptionsJSON:     opts.RawJSON,
-		InputPath:       filepath.Join(jobID, "input."+received.Extension),
+		InputPath:       filepath.Join(jobID, "source."+received.Extension),
 		InputSize:       received.Size,
 		InputSHA256:     received.SHA256,
 		InputDurationMS: probe.DurationMillis(),

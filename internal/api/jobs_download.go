@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/developer-badhan/ffmpeg-api/internal/api/middleware"
 	"github.com/developer-badhan/ffmpeg-api/internal/domain"
@@ -45,6 +47,52 @@ func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
+	sha := job.OutputSHA256
+	targetKey := job.OutputPath
+	localRel := job.OutputPath
+	root := a.Config.OutputDir
+	if job.Profile == "audio.hls" {
+		root = a.Config.StreamsDir
+	}
+
+	// Optional ?path={quality}/{file} selects one file from a multi-output
+	// (directory) job such as audio.hls. The requested path is only ever
+	// matched against the job's recorded outputs, never used as a raw
+	// filesystem path.
+	if reqPath := strings.TrimSpace(r.URL.Query().Get("path")); reqPath != "" {
+		if strings.Contains(reqPath, "..") || strings.HasPrefix(reqPath, "/") {
+			httpx.Fail(w, r, http.StatusBadRequest, "invalid_request", "Invalid path", nil)
+			return
+		}
+		var found *domain.Output
+		for i := range job.Outputs {
+			out := &job.Outputs[i]
+			if out.Key == reqPath || strings.HasSuffix(out.Key, "/"+reqPath) {
+				found = out
+				break
+			}
+		}
+		if found == nil {
+			httpx.Fail(w, r, http.StatusNotFound, "not_found", "Output file not found", nil)
+			return
+		}
+		targetKey = found.Key
+		localRel = found.Key
+		if job.Profile == "audio.hls" {
+			// Local keys are "{prefix}/{rel}"; job.OutputPath is the master
+			// key "{prefix}/master.m3u8", so its directory is the prefix.
+			if idx := strings.LastIndex(job.OutputPath, "/"); idx >= 0 {
+				localRel = job.OutputPath[:idx+1] + reqPath
+			}
+		}
+		name = storage.SafeName(path.Base(reqPath))
+		if found.ContentType != "" {
+			mime = found.ContentType
+		}
+		if found.ChecksumSHA256 != "" {
+			sha = found.ChecksumSHA256
+		}
+	}
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -53,10 +101,10 @@ func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if a.Store.String() == "s3" {
 		// Object-storage backend: stream the object straight to the client.
 		cw := &countingWriter{w: w}
-		w.Header().Set("ETag", `"sha256:`+job.OutputSHA256+`"`)
-		n, err := a.Store.Download(r.Context(), job.OutputPath, cw)
+		w.Header().Set("ETag", `"sha256:`+sha+`"`)
+		n, err := a.Store.Download(r.Context(), targetKey, cw)
 		if err != nil {
-			a.Logger.Error("download_failed", "job_id", job.ID, "key", job.OutputPath, "error", err)
+			a.Logger.Error("download_failed", "job_id", job.ID, "key", targetKey, "error", err)
 			if cw.wrote == 0 {
 				w.Header().Del("Content-Disposition")
 				w.Header().Del("ETag")
@@ -70,7 +118,7 @@ func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := filepath.Join(a.Config.OutputDir, job.OutputPath)
+	path := filepath.Join(root, localRel)
 	f, err := os.Open(path)
 	if err != nil {
 		httpx.Fail(w, r, http.StatusNotFound, "not_found", "Output not found", nil)
@@ -82,7 +130,7 @@ func (a *App) handleDownload(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, http.StatusNotFound, "not_found", "Output not found", nil)
 		return
 	}
-	w.Header().Set("ETag", `"sha256:`+job.OutputSHA256+`"`)
+	w.Header().Set("ETag", `"sha256:`+sha+`"`)
 	http.ServeContent(w, r, name, info.ModTime(), f)
 
 	a.Logger.Info("download_completed",

@@ -45,6 +45,23 @@ func (a *App) handleJobStatus(w http.ResponseWriter, r *http.Request) {
 	if len(job.Outputs) > 0 {
 		payload["outputs"] = job.Outputs
 	}
+	if job.LoudnessLUFS != nil {
+		payload["loudness_lufs"] = *job.LoudnessLUFS
+	}
+	if job.ProbeDuration > 0 || job.ProbeCodec != "" {
+		probe := map[string]any{
+			"duration_ms": int64(job.ProbeDuration * 1000),
+			"codec":       job.ProbeCodec,
+		}
+		if job.ProbeSampleRate > 0 || job.ProbeChannels > 0 {
+			probe["audio"] = map[string]any{
+				"sample_rate": job.ProbeSampleRate,
+				"channels":    job.ProbeChannels,
+				"bit_rate":    job.ProbeBitRate,
+			}
+		}
+		payload["probe"] = probe
+	}
 	if job.ErrorCode != "" {
 		payload["error"] = domain.Error{Code: job.ErrorCode, Message: job.ErrorMessage}
 	}
@@ -55,7 +72,11 @@ func (a *App) handleJobStatus(w http.ResponseWriter, r *http.Request) {
 				available = true
 			}
 		} else {
-			if _, err := os.Stat(filepath.Join(a.Config.OutputDir, job.OutputPath)); err == nil {
+			root := a.Config.OutputDir
+			if job.Profile == "audio.hls" {
+				root = a.Config.StreamsDir
+			}
+			if _, err := os.Stat(filepath.Join(root, job.OutputPath)); err == nil {
 				available = true
 			}
 		}

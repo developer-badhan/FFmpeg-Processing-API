@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/developer-badhan/ffmpeg-api/internal/api/middleware"
@@ -103,6 +104,9 @@ func (a *App) removeJobFiles(ctx context.Context, job *domain.Job) {
 	}
 	_ = os.RemoveAll(storage.UploadDir(a.Config.UploadDir, job.ID))
 	_ = os.RemoveAll(storage.OutputDir(a.Config.OutputDir, job.ID))
+	if job.Profile == "audio.hls" {
+		_ = os.RemoveAll(filepath.Join(a.Config.StreamsDir, filepath.FromSlash(job.EffectiveOutputPrefix())))
+	}
 	_ = os.RemoveAll(storage.TempDir(a.Config.TempDir, job.ID))
 	if a.Store != nil && a.Store.String() == "s3" {
 		if job.OutputPath != "" {

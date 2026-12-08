@@ -98,13 +98,14 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 
 	// Parse JSON body (config may be a JSON object or JSON-encoded string).
 	var payload struct {
-		JobID       string          `json:"job_id"`
-		R2Bucket    string          `json:"r2_bucket"`
-		R2ObjectKey string          `json:"r2_object_key"`
-		Operation   string          `json:"operation"`
-		Config      json.RawMessage `json:"config"`
-		CallbackURL string          `json:"callback_url,omitempty"`
-		CallbackID  string          `json:"callback_id,omitempty"`
+		JobID            string          `json:"job_id"`
+		R2Bucket         string          `json:"r2_bucket"`
+		R2ObjectKey      string          `json:"r2_object_key"`
+		Operation        string          `json:"operation"`
+		Config           json.RawMessage `json:"config"`
+		OutputPathPrefix string          `json:"output_path_prefix,omitempty"`
+		CallbackURL      string          `json:"callback_url,omitempty"`
+		CallbackID       string          `json:"callback_id,omitempty"`
 	}
 	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
 		httpx.Fail(w, r, http.StatusBadRequest, "invalid_request",
@@ -138,6 +139,16 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Validate the optional output path prefix (relative storage prefix the
+	// outputs are published under instead of the job ID, e.g. a song UUID
+	// for Musix re-processing stability).
+	payload.OutputPathPrefix = strings.TrimSpace(payload.OutputPathPrefix)
+	if payload.OutputPathPrefix != "" && !validOutputPathPrefix(payload.OutputPathPrefix) {
+		httpx.Fail(w, r, http.StatusBadRequest, "invalid_request",
+			"output_path_prefix must be a relative prefix without '..' or leading '/'", nil)
+		return
+	}
+
 	// Validate operation / profile is whitelisted.
 	if !isAllowedOperation(payload.Operation) {
 		httpx.Fail(w, r, http.StatusUnsupportedMediaType, "unsupported_media",
@@ -156,7 +167,7 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 
 	// Check idempotency: same job ID already exists -> 200 with existing job (or 409 on mismatch).
 	if existingJob, err := a.Jobs.Get(r.Context(), payload.JobID); err == nil {
-		if existingJob.Bucket != payload.R2Bucket || existingJob.InputKey != payload.R2ObjectKey || existingJob.Operation != payload.Operation {
+		if existingJob.Bucket != payload.R2Bucket || existingJob.InputKey != payload.R2ObjectKey || existingJob.Operation != payload.Operation || existingJob.OutputRelPrefix != payload.OutputPathPrefix {
 			httpx.Fail(w, r, http.StatusConflict, "conflict",
 				"Job ID already exists with a different payload", nil)
 			return
@@ -177,20 +188,21 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 	retention := time.Duration(a.Config.JobOutputRetentionHours) * time.Hour
 	now := time.Now().UTC()
 	job := &domain.Job{
-		ID:           payload.JobID,
-		Operation:    payload.Operation,
-		Profile:      operationToProfile(payload.Operation),
-		Config:       configStr,
-		OptionsJSON:  configStr,
-		Bucket:       payload.R2Bucket,
-		InputPrefix:  a.Config.InputPrefix,
-		InputKey:     payload.R2ObjectKey,
-		OutputPrefix: a.Config.OutputPrefix,
-		CallbackURL:  payload.CallbackURL,
-		CallbackID:   payload.CallbackID,
-		Status:       domain.StatusQueued,
-		CreatedAt:    db.FormatTime(now),
-		ExpiresAt:    db.FormatTime(now.Add(retention)),
+		ID:              payload.JobID,
+		Operation:       payload.Operation,
+		Profile:         operationToProfile(payload.Operation),
+		Config:          configStr,
+		OptionsJSON:     configStr,
+		Bucket:          payload.R2Bucket,
+		InputPrefix:     a.Config.InputPrefix,
+		InputKey:        payload.R2ObjectKey,
+		OutputPrefix:    a.Config.OutputPrefix,
+		OutputRelPrefix: payload.OutputPathPrefix,
+		CallbackURL:     payload.CallbackURL,
+		CallbackID:      payload.CallbackID,
+		Status:          domain.StatusQueued,
+		CreatedAt:       db.FormatTime(now),
+		ExpiresAt:       db.FormatTime(now.Add(retention)),
 	}
 	if err := a.Jobs.Insert(r.Context(), job); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "idempotency") {
@@ -223,11 +235,30 @@ func (a *App) handleSignedJobCreate(w http.ResponseWriter, r *http.Request) {
 func isAllowedOperation(op string) bool {
 	switch op {
 	case "convert", "extract-audio", "thumbnail", "split",
-		"video.compress", "audio.convert", "video.trim":
+		"video.compress", "audio.convert", "video.trim", "audio.hls":
 		return true
 	default:
 		return false
 	}
+}
+
+var validOutputPathPrefixRe = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
+
+// validOutputPathPrefix accepts a relative slash-separated key prefix with
+// no empty, "." or ".." segments.
+func validOutputPathPrefix(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "\\") {
+		return false
+	}
+	if !validOutputPathPrefixRe.MatchString(p) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func operationToProfile(op string) string {

@@ -26,11 +26,43 @@ type callbackPayload struct {
 	CallbackID   string          `json:"callback_id,omitempty"`
 	Status       string          `json:"status"`
 	Outputs      []domain.Output `json:"outputs,omitempty"`
+	Probe        *callbackProbe  `json:"probe,omitempty"`
+	LoudnessLUFS *float64        `json:"loudness_lufs,omitempty"`
 	ErrorCode    string          `json:"error_code,omitempty"`
 	ErrorMessage string          `json:"error_message,omitempty"`
 }
 
+type callbackProbe struct {
+	DurationMS int64          `json:"duration_ms"`
+	Audio      *callbackAudio `json:"audio,omitempty"`
+}
+
+type callbackAudio struct {
+	Codec      string `json:"codec"`
+	SampleRate int    `json:"sample_rate"`
+	Channels   int    `json:"channels"`
+	BitRate    int64  `json:"bit_rate"`
+}
+
+func callbackProbeFrom(p *domain.ProbeResult) *callbackProbe {
+	if p == nil {
+		return nil
+	}
+	cp := &callbackProbe{DurationMS: p.DurationMillis()}
+	if p.Audio != nil {
+		cp.Audio = &callbackAudio{
+			Codec: p.Audio.Codec, SampleRate: p.Audio.SampleRate,
+			Channels: p.Audio.Channels, BitRate: p.Audio.BitRate,
+		}
+	}
+	return cp
+}
+
 func (r *runner) notifyCallback(job *domain.Job, status string, outputs []domain.Output, errCode, errMsg string) {
+	r.notifyCallbackMeta(job, status, outputs, nil, nil, "", "")
+}
+
+func (r *runner) notifyCallbackMeta(job *domain.Job, status string, outputs []domain.Output, probe *domain.ProbeResult, loudness *float64, errCode, errMsg string) {
 	if job == nil || strings.TrimSpace(job.CallbackURL) == "" {
 		return
 	}
@@ -45,6 +77,8 @@ func (r *runner) notifyCallback(job *domain.Job, status string, outputs []domain
 		CallbackID:   job.CallbackID,
 		Status:       status,
 		Outputs:      outputs,
+		Probe:        callbackProbeFrom(probe),
+		LoudnessLUFS: loudness,
 		ErrorCode:    errCode,
 		ErrorMessage: errMsg,
 	})

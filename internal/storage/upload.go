@@ -54,7 +54,7 @@ type UploadConfig struct {
 	MaxOptionsBytes int64
 }
 
-// Receive streams a multipart form directly to uploads/<jobID>/input.<ext>
+// Receive streams a multipart form directly to uploads/<jobID>/source.<ext>
 // while computing SHA-256. It never buffers the file in memory and never uses
 // ParseMultipartForm. Any failure removes the partial directory.
 func Receive(r *http.Request, cfg UploadConfig) (result *Received, uerr *UploadError) {
@@ -106,7 +106,7 @@ func Receive(r *http.Request, cfg UploadConfig) (result *Received, uerr *UploadE
 				_ = part.Close()
 				return nil, uploadErr("internal_error", "Could not create upload directory", nil)
 			}
-			path := filepath.Join(jobDir, "input."+ext)
+			path := filepath.Join(jobDir, "source."+ext)
 			file, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 			if err != nil {
 				_ = part.Close()

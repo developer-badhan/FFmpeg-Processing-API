@@ -14,6 +14,7 @@ var Registry = map[string]domain.Profile{
 	AudioConvert{}.Name():  AudioConvert{},
 	Thumbnail{}.Name():     Thumbnail{},
 	VideoTrim{}.Name():     VideoTrim{},
+	AudioHLS{}.Name():      AudioHLS{},
 }
 
 // Get returns a profile by its stable name.
@@ -68,6 +69,8 @@ func RequiredEncoders(profile, optionsJSON string) []string {
 			return []string{"libwebp"}
 		}
 		return []string{"mjpeg"}
+	case "audio.hls":
+		return []string{"aac"}
 	case "video.trim":
 		if str("mode") == "copy" {
 			return nil

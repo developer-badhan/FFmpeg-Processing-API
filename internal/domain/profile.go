@@ -10,8 +10,9 @@ import (
 type OutputMode string
 
 const (
-	OutputSingle OutputMode = "single"
-	OutputZip    OutputMode = "multiple_zip"
+	OutputSingle    OutputMode = "single"
+	OutputZip       OutputMode = "multiple_zip"
+	OutputDirectory OutputMode = "directory"
 )
 
 // JobTimeouts holds per-profile timeouts derived from configuration.
@@ -19,6 +20,7 @@ type JobTimeouts struct {
 	Video     time.Duration
 	Audio     time.Duration
 	Thumbnail time.Duration
+	HLS       time.Duration
 }
 
 // ValidatedOptions is the canonical, typed result of option validation. Raw
@@ -59,4 +61,22 @@ type MultiStepProfile interface {
 	Profile
 	Steps(opts ValidatedOptions) int
 	ArgsAt(inputPath, outputPath string, index int, opts ValidatedOptions) ([]string, error)
+}
+
+// DirectoryProfile is implemented by profiles that publish a whole directory
+// tree (for example the audio.hls master playlist, per-quality playlists and
+// segment files). The worker runs one FFmpeg invocation per quality, then
+// optional waveform/loudness auxiliary passes, generates the master playlist,
+// validates the tree, and publishes every file as an individual output.
+type DirectoryProfile interface {
+	Profile
+	Qualities(opts ValidatedOptions) []string
+	IncludeWaveform(opts ValidatedOptions) bool
+	IncludeLoudness(opts ValidatedOptions) bool
+	// ArgsAt builds the argv for one quality rendition. playlistPath is the
+	// .m3u8 destination and segmentPattern the segment_%03d.ts pattern.
+	ArgsAt(inputPath, playlistPath, segmentPattern, quality string, opts ValidatedOptions) ([]string, error)
+	WaveformArgs(inputPath, rawPath string, opts ValidatedOptions) ([]string, error)
+	LoudnessArgs(inputPath string, opts ValidatedOptions) ([]string, error)
+	MasterPlaylist(opts ValidatedOptions) string
 }
