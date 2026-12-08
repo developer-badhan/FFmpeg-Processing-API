@@ -23,7 +23,7 @@ help:
 	@echo "  make cleanup    Run retention cleanup once"
 	@echo "  make fixtures   Generate test media files under testdata/"
 	@echo "  make smoke      Run end-to-end curl smoke test against running server"
-	@echo "  make clean      Remove built binaries, runtime var/ and testdata/"
+	@echo "  make clean      Remove built binaries, runtime storage/, var/ and testdata/"
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -o $(BINARY) ./cmd/ffmpeg-api
@@ -76,4 +76,4 @@ smoke:
 	./scripts/smoke.sh
 
 clean:
-	rm -rf bin var testdata
+	rm -rf bin storage var testdata

@@ -56,7 +56,7 @@ func (a *App) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	fail("ffprobe", media.CheckBinary(ctx, a.Config.FFPROBEBinary))
 
 	dirOK := true
-	for _, dir := range []string{a.Config.UploadDir, a.Config.OutputDir, a.Config.TempDir} {
+	for _, dir := range []string{a.Config.UploadDir, a.Config.OutputDir, a.Config.StreamsDir, a.Config.TempDir} {
 		f, err := os.CreateTemp(dir, ".ready-*")
 		if err != nil {
 			dirOK = false

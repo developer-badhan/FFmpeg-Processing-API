@@ -66,7 +66,7 @@ func runDoctor(_ []string) error {
 	}
 
 	fmt.Println("--- directories ---")
-	for _, dir := range []string{cfg.UploadDir, cfg.OutputDir, cfg.TempDir} {
+	for _, dir := range []string{cfg.UploadDir, cfg.OutputDir, cfg.StreamsDir, cfg.TempDir} {
 		info, err := os.Stat(dir)
 		if err != nil || !info.IsDir() {
 			check("dir", false, fmt.Sprintf("%s: missing", dir))

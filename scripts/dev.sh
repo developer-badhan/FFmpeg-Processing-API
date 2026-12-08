@@ -48,13 +48,15 @@ load_env_file() {
 
 load_env_file "$ENV_FILE"
 
-export DATABASE_PATH="${DATABASE_PATH:-./var/database/ffmpeg.db}"
-export UPLOAD_DIR="${UPLOAD_DIR:-./var/uploads}"
-export OUTPUT_DIR="${OUTPUT_DIR:-./var/outputs}"
-export TEMP_DIR="${TEMP_DIR:-./var/temp}"
+export STORAGE_ROOT="${STORAGE_ROOT:-./storage}"
+export DATABASE_PATH="${DATABASE_PATH:-$STORAGE_ROOT/database/ffmpeg.db}"
+export UPLOAD_DIR="${UPLOAD_DIR:-$STORAGE_ROOT/app/private/originals}"
+export OUTPUT_DIR="${OUTPUT_DIR:-$STORAGE_ROOT/app/private/outputs}"
+export STREAMS_DIR="${STREAMS_DIR:-$STORAGE_ROOT/app/private/streams}"
+export TEMP_DIR="${TEMP_DIR:-$STORAGE_ROOT/app/temp}"
 export TEMP_ROOT="${TEMP_ROOT:-$TEMP_DIR}"
 
-mkdir -p "$(dirname "$DATABASE_PATH")" "$UPLOAD_DIR" "$OUTPUT_DIR" "$TEMP_DIR" "$TEMP_ROOT"
+mkdir -p "$(dirname "$DATABASE_PATH")" "$UPLOAD_DIR" "$OUTPUT_DIR" "$STREAMS_DIR" "$TEMP_DIR" "$TEMP_ROOT"
 
 echo "==> Running database migrations ($DATABASE_PATH)..."
 go run ./cmd/ffmpeg-api migrate

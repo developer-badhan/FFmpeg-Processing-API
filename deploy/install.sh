@@ -13,10 +13,11 @@ fi
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 /opt/ffmpeg-api
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 /var/lib/ffmpeg-api
 install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 \
-  /var/lib/ffmpeg-api/uploads \
-  /var/lib/ffmpeg-api/outputs \
-  /var/lib/ffmpeg-api/temp \
-  /var/lib/ffmpeg-api/database
+  /var/lib/ffmpeg-api/storage/app/private/originals \
+  /var/lib/ffmpeg-api/storage/app/private/outputs \
+  /var/lib/ffmpeg-api/storage/app/private/streams \
+  /var/lib/ffmpeg-api/storage/app/temp \
+  /var/lib/ffmpeg-api/storage/database
 install -d -o root -g "$SERVICE_USER" -m 0750 /etc/ffmpeg-api
 
 echo "Prepared directories and service user. Next:"
