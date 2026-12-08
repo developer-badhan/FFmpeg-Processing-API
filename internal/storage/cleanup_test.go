@@ -20,6 +20,7 @@ func TestCleanupRemovesExpiredOutputsAndOldRows(t *testing.T) {
 		DatabasePath:            filepath.Join(root, "db", "ffmpeg.db"),
 		UploadDir:               filepath.Join(root, "uploads"),
 		OutputDir:               filepath.Join(root, "outputs"),
+		StreamsDir:              filepath.Join(root, "streams"),
 		TempDir:                 filepath.Join(root, "temp"),
 		JobOutputRetentionHours: 24,
 		JobRowRetentionDays:     7,

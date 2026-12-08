@@ -21,9 +21,11 @@ type Config struct {
 	PublicBaseURL string
 	TrustProxy    bool
 
+	StorageRoot  string
 	DatabasePath string
 	UploadDir    string
 	OutputDir    string
+	StreamsDir   string
 	TempDir      string
 
 	FFMPEGBinary  string
@@ -42,6 +44,8 @@ type Config struct {
 	JobTimeoutVideoSeconds     int
 	JobTimeoutAudioSeconds     int
 	JobTimeoutThumbnailSeconds int
+	JobTimeoutHLSSeconds       int
+	HLSSegmentSeconds          int
 	JobMaxAttempts             int
 
 	JobOutputRetentionHours int
@@ -85,16 +89,24 @@ type Config struct {
 // keys — those are stored only in the database as hashes.
 func Load() (*Config, error) {
 	loadEnvFile()
+	// Storage layout (Musix-aligned): STORAGE_ROOT derives every runtime path,
+	// but any explicit legacy env var (DATABASE_PATH, UPLOAD_DIR, OUTPUT_DIR,
+	// STREAMS_DIR, TEMP_DIR) overrides the derived value for that path. This
+	// keeps existing deployments on the old var/ layout working unchanged.
+	storageRoot := env("STORAGE_ROOT", "/var/lib/ffmpeg-api/storage")
+	tempDir := env("TEMP_DIR", filepath.Join(storageRoot, "app", "temp"))
 	c := &Config{
 		AppEnv:        env("APP_ENV", "production"),
 		HTTPAddr:      env("HTTP_ADDR", "127.0.0.1:8080"),
 		PublicBaseURL: strings.TrimRight(env("PUBLIC_BASE_URL", "https://ffmpeg.example.com"), "/"),
 		TrustProxy:    envBool("TRUST_PROXY", true),
 
-		DatabasePath: env("DATABASE_PATH", "/var/lib/ffmpeg-api/database/ffmpeg.db"),
-		UploadDir:    env("UPLOAD_DIR", "/var/lib/ffmpeg-api/uploads"),
-		OutputDir:    env("OUTPUT_DIR", "/var/lib/ffmpeg-api/outputs"),
-		TempDir:      env("TEMP_DIR", "/var/lib/ffmpeg-api/temp"),
+		StorageRoot:  storageRoot,
+		DatabasePath: env("DATABASE_PATH", filepath.Join(storageRoot, "database", "ffmpeg.db")),
+		UploadDir:    env("UPLOAD_DIR", filepath.Join(storageRoot, "app", "private", "originals")),
+		OutputDir:    env("OUTPUT_DIR", filepath.Join(storageRoot, "app", "private", "outputs")),
+		StreamsDir:   env("STREAMS_DIR", filepath.Join(storageRoot, "app", "private", "streams")),
+		TempDir:      tempDir,
 
 		FFMPEGBinary:  env("FFMPEG_BINARY", "ffmpeg"),
 		FFPROBEBinary: env("FFPROBE_BINARY", "ffprobe"),
@@ -112,6 +124,8 @@ func Load() (*Config, error) {
 		JobTimeoutVideoSeconds:     envInt("JOB_TIMEOUT_VIDEO_SECONDS", 3600),
 		JobTimeoutAudioSeconds:     envInt("JOB_TIMEOUT_AUDIO_SECONDS", 1800),
 		JobTimeoutThumbnailSeconds: envInt("JOB_TIMEOUT_THUMBNAIL_SECONDS", 300),
+		JobTimeoutHLSSeconds:       envInt("JOB_TIMEOUT_HLS_SECONDS", 0),
+		HLSSegmentSeconds:          envInt("HLS_SEGMENT_SECONDS", 6),
 		JobMaxAttempts:             envInt("JOB_MAX_ATTEMPTS", 2),
 
 		JobOutputRetentionHours: envInt("JOB_OUTPUT_RETENTION_HOURS", 24),
@@ -145,7 +159,7 @@ func Load() (*Config, error) {
 
 		// Worker / pipeline
 		MaxInputBytes:         envInt64("MAX_INPUT_BYTES", 1073741824), // 1 GiB
-		TempRoot:              env("TEMP_ROOT", env("TEMP_DIR", "/var/lib/ffmpeg-api/temp")),
+		TempRoot:              env("TEMP_ROOT", tempDir),
 		CallbackHostAllowlist: env("CALLBACK_HOST_ALLOWLIST", "localhost,127.0.0.1"),
 		QueueSize:             envInt("QUEUE_SIZE", 100),
 	}
@@ -183,6 +197,15 @@ func (c *Config) Validate() error {
 	}
 	if c.JobMaxAttempts < 1 {
 		return fmt.Errorf("JOB_MAX_ATTEMPTS must be >= 1")
+	}
+	if c.JobTimeoutHLSSeconds < 0 {
+		return fmt.Errorf("JOB_TIMEOUT_HLS_SECONDS must be >= 0")
+	}
+	if c.HLSSegmentSeconds < 2 || c.HLSSegmentSeconds > 10 {
+		return fmt.Errorf("HLS_SEGMENT_SECONDS must be between 2 and 10")
+	}
+	if c.StreamsDir == "" {
+		return fmt.Errorf("STREAMS_DIR must not be empty")
 	}
 	if c.ShutdownGraceSeconds < 1 {
 		return fmt.Errorf("SHUTDOWN_GRACE_SECONDS must be >= 1")
@@ -239,6 +262,7 @@ func (c *Config) EnsureDirs() error {
 		filepath.Dir(c.DatabasePath),
 		c.UploadDir,
 		c.OutputDir,
+		c.StreamsDir,
 		c.TempDir,
 	}
 	for _, dir := range dirs {
@@ -266,6 +290,12 @@ func (c *Config) Timeout(kind string) time.Duration {
 		seconds = c.JobTimeoutAudioSeconds
 	case "thumbnail":
 		seconds = c.JobTimeoutThumbnailSeconds
+	case "hls":
+		// 0 means "fall back to the audio timeout".
+		seconds = c.JobTimeoutHLSSeconds
+		if seconds <= 0 {
+			seconds = c.JobTimeoutAudioSeconds
+		}
 	default:
 		seconds = c.JobTimeoutVideoSeconds
 	}

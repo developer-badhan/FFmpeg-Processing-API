@@ -36,6 +36,7 @@ func integrationApp(t *testing.T) (*httptest.Server, string, string) {
 		DatabasePath:  filepath.Join(root, "db", "ffmpeg.db"),
 		UploadDir:     filepath.Join(root, "uploads"),
 		OutputDir:     filepath.Join(root, "outputs"),
+		StreamsDir:    filepath.Join(root, "streams"),
 		TempDir:       filepath.Join(root, "temp"),
 		FFMPEGBinary:  "ffmpeg", FFPROBEBinary: "ffprobe",
 		MaxUploadBytes: 1 << 28, MaxOptionsBytes: 16384,
