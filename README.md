@@ -18,6 +18,7 @@ The service is framework-independent and can be called from any HTTP client (cur
   - `audio.convert`: Convert to `mp3`, `m4a`, `wav`, `flac`, or `ogg` (`bitrate`, `sample_rate`, `channels`)
   - `thumbnail`: Extract 1–5 frame images (`timestamps`, `width`, `format` jpg/png/webp, `quality`) — single image or ZIP archive
   - `video.trim`: Cut clips (`start`, `duration`, `mode` reencode/copy, `format`)
+  - `audio.hls`: Adaptive HLS tree in one job — master playlist + per-quality segments (`qualities` default `64k/128k/256k`, `segment_seconds`, `include_waveform`, `include_loudness`)
 - **Durable SQLite Queue & Worker Pool**:
   - Pure-Go SQLite (`modernc.org/sqlite`) with WAL mode and idempotent schema migrations/reconciliation.
   - Atomic `ClaimOne` with per-key concurrency enforcement, `-progress pipe:1` progress tracking (0–100%), 5-second worker heartbeats, stale-job recovery, and graceful shutdown re-queuing.
@@ -85,7 +86,7 @@ Set `JOB_SIGNING_SECRET` and `CALLBACK_SIGNING_SECRET` in `.env.local` (leave `R
 
 `scripts/dev.sh` automatically:
 1. Resolves the repo root and safely loads `.env.local` (handling comments, quotes, and CRLF line endings).
-2. Creates `./var/database`, `./var/uploads`, `./var/outputs`, and `./var/temp`.
+2. Creates `./storage/database`, `./storage/app/private/{originals,outputs,streams}`, and `./storage/app/temp`.
 3. Runs idempotent SQLite migrations (`go run ./cmd/ffmpeg-api migrate`).
 4. Checks for existing API keys and creates an initial `dev` key automatically if none exist (printing the `ffk_...` secret once).
 5. Starts `go run ./cmd/ffmpeg-api serve` (or, with `make dev`, runs it under [Air](https://github.com/air-verse/air) via `go run` for hot reload — nothing installed globally).
@@ -117,7 +118,7 @@ This creates `testdata/sample.mp4`, `testdata/sample.mp3`, `testdata/sample-vide
 
 | Script | Purpose | Usage |
 |---|---|---|
-| `scripts/dev.sh` | Load `.env.local`, create `var/` dirs, run idempotent migrations, ensure a `dev` API key exists, and start the API + worker | `./scripts/dev.sh` |
+| `scripts/dev.sh` | Load `.env.local`, create `storage/` dirs, run idempotent migrations, ensure a `dev` API key exists, and start the API + worker | `./scripts/dev.sh` |
 | `scripts/gen-fixtures.sh` | Generate local audio/video/corrupt test files under `testdata/` using `ffmpeg` | `./scripts/gen-fixtures.sh` |
 | `scripts/smoke.sh` | End-to-end acceptance test (`/healthz`, `/readyz`, `/api/v1/probe`, `POST /api/v1/jobs`, poll, download, `ffprobe`, delete). Auto-creates a `smoke` key if `FFMPEG_API_KEY` is unset | `FFMPEG_API_KEY=ffk_... ./scripts/smoke.sh` |
 | `scripts/deploy.sh` | Build static `CGO_ENABLED=0` binary and atomically install to `/opt/ffmpeg-api/bin/ffmpeg-api` on VPS | `sudo REPO_DIR=/opt/ffmpeg-api scripts/deploy.sh` |
@@ -308,6 +309,7 @@ curl -X DELETE "http://127.0.0.1:8080/v1/jobs/job_your_job_id_here" \
 │   │       ├── common.go                 # Shared profile validators
 │   │       ├── videocompress.go          # video.compress profile
 │   │       ├── audioconvert.go           # audio.convert profile
+│       ├── audiohls.go               # audio.hls profile (multi-quality HLS tree)
 │   │       ├── thumbnail.go              # thumbnail multi-step profile
 │   │       └── videotrim.go              # video.trim profile
 │   ├── storage/

@@ -74,11 +74,8 @@ APP_ENV=development
 HTTP_ADDR=0.0.0.0:8080
 PUBLIC_BASE_URL=http://127.0.0.1:8080
 
-DATABASE_PATH=./var/database/ffmpeg.db
-UPLOAD_DIR=./var/uploads
-OUTPUT_DIR=./var/outputs
-TEMP_DIR=./var/temp
-TEMP_ROOT=./var/temp
+STORAGE_ROOT=./storage
+HLS_SEGMENT_SECONDS=6
 
 # Leave R2_* blank for local file processing mode.
 # A single bucket holds everything; inputs live under INPUT_PREFIX and outputs under OUTPUT_PREFIX.
@@ -134,15 +131,15 @@ Verify `testdata/` now contains these 5 files:
 
 What `./scripts/dev.sh` automatically does for you:
 1. Loads `.env.local` safely (no manual `source` needed).
-2. Creates `./var/database`, `./var/uploads`, `./var/outputs`, and `./var/temp`.
-3. Runs idempotent SQLite migrations (`./var/database/ffmpeg.db`).
+2. Creates `./storage/database`, `./storage/app/private/{originals,outputs,streams}`, and `./storage/app/temp`.
+3. Runs idempotent SQLite migrations (`./storage/database/ffmpeg.db`).
 4. Checks if any API keys exist yet — **if this is your first run, it automatically creates a `dev` key and prints it once!**
 5. Starts the HTTP API and background worker on `0.0.0.0:8080`.
 
 Look for lines like this in the terminal:
 
 ```text
-==> Running database migrations (./var/database/ffmpeg.db)...
+==> Running database migrations (./storage/database/ffmpeg.db)...
 migrations applied
 ==> Checking API keys...
 Created API key "dev" (prefix ffk_ab12cd34)
@@ -422,14 +419,14 @@ curl -i -X DELETE "$BASE/v1/jobs/$JOB" -H "Authorization: Bearer $KEY"
 
 ## 6. Inspecting the Local SQLite Database
 
-The local database lives at `var/database/ffmpeg.db`.
+The local database lives at `storage/database/ffmpeg.db`.
 
 If `sqlite3` CLI is installed:
 
 ```bash
-sqlite3 var/database/ffmpeg.db ".tables"
-sqlite3 var/database/ffmpeg.db "SELECT id, name, key_prefix, active FROM api_keys;"
-sqlite3 var/database/ffmpeg.db "SELECT id, profile, operation, status, progress, error_code FROM jobs ORDER BY created_at DESC LIMIT 10;"
+sqlite3 storage/database/ffmpeg.db ".tables"
+sqlite3 storage/database/ffmpeg.db "SELECT id, name, key_prefix, active FROM api_keys;"
+sqlite3 storage/database/ffmpeg.db "SELECT id, profile, operation, status, progress, error_code FROM jobs ORDER BY created_at DESC LIMIT 10;"
 ```
 
 Or using `python3` (works even without `sqlite3` CLI):
@@ -437,7 +434,7 @@ Or using `python3` (works even without `sqlite3` CLI):
 ```bash
 python3 -c '
 import sqlite3
-conn = sqlite3.connect("var/database/ffmpeg.db")
+conn = sqlite3.connect("storage/database/ffmpeg.db")
 print("Keys:", conn.execute("SELECT id, name, key_prefix, active FROM api_keys").fetchall())
 print("Jobs:", conn.execute("SELECT id, profile, status, progress FROM jobs ORDER BY created_at DESC LIMIT 10").fetchall())
 '

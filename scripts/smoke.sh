@@ -70,3 +70,41 @@ ffprobe -v error -show_entries format=duration,size -of json /tmp/ffmpeg-api-out
 echo "==> Deleting job..."
 curl -fsS -X DELETE "$BASE/api/v1/jobs/$JOB" \
   -H "Authorization: Bearer $KEY" -o /dev/null -w 'delete: %{http_code}\n'
+
+echo "==> Submitting audio.hls job (multi-quality, one call)..."
+if [ ! -f testdata/sample.mp3 ]; then
+  ./scripts/gen-fixtures.sh
+fi
+HLS_JOB=$(curl -fsS -X POST "$BASE/api/v1/jobs" \
+  -H "Authorization: Bearer $KEY" \
+  -F "file=@testdata/sample.mp3" \
+  -F "profile=audio.hls" \
+  -F 'options={"qualities":["64k","128k"],"segment_seconds":6,"include_waveform":true,"include_loudness":true}' | json_field '.data.job_id')
+echo "HLS Job: $HLS_JOB"
+
+for _ in $(seq 1 120); do
+  HLS_STATUS=$(curl -fsS "$BASE/api/v1/jobs/$HLS_JOB" -H "Authorization: Bearer $KEY")
+  HLS_STATE=$(echo "$HLS_STATUS" | json_field '.data.status')
+  echo "$HLS_STATE $(echo "$HLS_STATUS" | json_field '.data.progress')%"
+  [ "$HLS_STATE" = "completed" ] && break
+  [ "$HLS_STATE" = "failed" ] && { echo "$HLS_STATUS"; exit 1; }
+  sleep 2
+done
+
+echo "==> Verifying HLS tree outputs..."
+echo "$HLS_STATUS" | grep -q "master.m3u8" || { echo "master.m3u8 missing from outputs"; exit 1; }
+echo "$HLS_STATUS" | grep -q "waveform.json" || { echo "waveform.json missing from outputs"; exit 1; }
+
+echo "==> Downloading master playlist and one segment..."
+curl -fsS "$BASE/api/v1/jobs/$HLS_JOB/download" \
+  -H "Authorization: Bearer $KEY" | tee /tmp/ffmpeg-api-master.m3u8
+grep -q "BANDWIDTH=64000" /tmp/ffmpeg-api-master.m3u8 || { echo "64k rendition missing from master"; exit 1; }
+curl -fsS "$BASE/api/v1/jobs/$HLS_JOB/download?path=64k/segment_000.ts" \
+  -H "Authorization: Bearer $KEY" -o /tmp/ffmpeg-api-segment.ts
+test -s /tmp/ffmpeg-api-segment.ts || { echo "segment download empty"; exit 1; }
+
+echo "==> Deleting HLS job..."
+curl -fsS -X DELETE "$BASE/api/v1/jobs/$HLS_JOB" \
+  -H "Authorization: Bearer $KEY" -o /dev/null -w 'delete: %{http_code}\n'
+
+echo "Smoke test passed."

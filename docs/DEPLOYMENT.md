@@ -13,10 +13,13 @@ Because this project uses pure-Go SQLite (`modernc.org/sqlite`), the compiled bi
 | `/opt/ffmpeg-api/bin/ffmpeg-api` | `ffmpegapi:ffmpegapi` (`0750`) | Compiled static Go binary |
 | `/opt/ffmpeg-api/src` | `root:root` | Git checkout (when building directly on the VPS) |
 | `/etc/ffmpeg-api/ffmpeg-api.env` | `root:ffmpegapi` (`0640`) | Production environment file (`EnvironmentFile` for systemd) |
-| `/var/lib/ffmpeg-api/database/ffmpeg.db` | `ffmpegapi:ffmpegapi` (`0750` dir) | SQLite database (WAL mode) |
-| `/var/lib/ffmpeg-api/uploads` | `ffmpegapi:ffmpegapi` (`0750`) | Temporary incoming uploads |
-| `/var/lib/ffmpeg-api/outputs` | `ffmpegapi:ffmpegapi` (`0750`) | Processed job output files |
-| `/var/lib/ffmpeg-api/temp` | `ffmpegapi:ffmpegapi` (`0750`) | Per-job FFmpeg working directories |
+| `/var/lib/ffmpeg-api/storage/database/ffmpeg.db` | `ffmpegapi:ffmpegapi` (`0750` dir) | SQLite database (WAL mode) |
+| `/var/lib/ffmpeg-api/storage/app/private/originals` | `ffmpegapi:ffmpegapi` (`0750`) | Incoming uploads (`source.{ext}` per job) |
+| `/var/lib/ffmpeg-api/storage/app/private/outputs` | `ffmpegapi:ffmpegapi` (`0750`) | Processed single-file job outputs |
+| `/var/lib/ffmpeg-api/storage/app/private/streams` | `ffmpegapi:ffmpegapi` (`0750`) | HLS trees from `audio.hls` jobs |
+| `/var/lib/ffmpeg-api/storage/app/temp` | `ffmpegapi:ffmpegapi` (`0750`) | Per-job FFmpeg working directories |
+
+All paths derive from `STORAGE_ROOT` (`/var/lib/ffmpeg-api/storage`); legacy per-path env vars (`DATABASE_PATH`, `UPLOAD_DIR`, `OUTPUT_DIR`, `STREAMS_DIR`, `TEMP_DIR`) still override when set, so existing deployments can keep the old layout.
 | `/etc/systemd/system/ffmpeg-api.service` | `root:root` (`0644`) | Hardened systemd unit |
 | `/etc/nginx/sites-available/ffmpeg-api` | `root:root` (`0644`) | Nginx TLS reverse proxy config |
 
@@ -46,7 +49,7 @@ sudo bash deploy/install.sh
 What `deploy/install.sh` does:
 1. Updates `apt` and installs `ffmpeg`, `nginx`, `certbot`, `python3-certbot-nginx`, `sqlite3`, `curl`, and `ufw`.
 2. Creates the unprivileged system user `ffmpegapi` (`--home /var/lib/ffmpeg-api --shell /usr/sbin/nologin`).
-3. Creates `/opt/ffmpeg-api`, `/var/lib/ffmpeg-api/{uploads,outputs,temp,database}`, and `/etc/ffmpeg-api` with secure ownership and permissions (`0750`).
+3. Creates `/opt/ffmpeg-api`, `/var/lib/ffmpeg-api/storage/{database,app/private/originals,app/private/outputs,app/private/streams,app/temp}`, and `/etc/ffmpeg-api` with secure ownership and permissions (`0750`).
 
 ### Option B: Manual Go installation (required only if building directly on the VPS)
 
@@ -155,11 +158,8 @@ HTTP_ADDR=127.0.0.1:8080
 PUBLIC_BASE_URL=https://ffmpeg.example.com
 TRUST_PROXY=true
 
-DATABASE_PATH=/var/lib/ffmpeg-api/database/ffmpeg.db
-UPLOAD_DIR=/var/lib/ffmpeg-api/uploads
-OUTPUT_DIR=/var/lib/ffmpeg-api/outputs
-TEMP_DIR=/var/lib/ffmpeg-api/temp
-TEMP_ROOT=/var/lib/ffmpeg-api/temp
+STORAGE_ROOT=/var/lib/ffmpeg-api/storage
+HLS_SEGMENT_SECONDS=6
 
 FFMPEG_BINARY=/usr/bin/ffmpeg
 FFPROBE_BINARY=/usr/bin/ffprobe

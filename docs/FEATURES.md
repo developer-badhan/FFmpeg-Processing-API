@@ -15,7 +15,7 @@ Features marked `[x]` are implemented and tested; features marked `[ ]` are post
 | `GET /v1/jobs/{id}/download` | `/v1/jobs/{id}/download` | `[x]` | Download completed output; Range support; ETag = `"sha256:<hex>"`; `409` if not completed. Auth via Bearer API key. |
 | `DELETE /v1/jobs/{id}` | `/v1/jobs/{id}` | `[x]` | Cancel queued/processing job or delete terminal job; returns `202` or `204`. Auth via Bearer API key. |
 
-## Processing profiles (5 MVP profiles)
+## Processing profiles (5 MVP profiles + audio.hls)
 
 | Profile | Status | Key options |
 |---------|--------|-------------|
@@ -23,7 +23,7 @@ Features marked `[x]` are implemented and tested; features marked `[ ]` are post
 | `audio.convert` | `[x]` | `format` (mp3/m4a/wav/flac/ogg), `bitrate`, `sample_rate` (source/44100/48000), `channels` (source/1/2) |
 | `thumbnail` | `[x]` | `timestamps` (array, 1-5 items), `width` (320/640/1280), `format` (jpg/png/webp), `quality` (2-31 for jpg) |
 | `video.trim` | `[x]` | `start` (seconds), `duration` (seconds, required), `mode` (reencode/copy), `format` (mp4) |
-| `audio.package` (post-MVP) | `[ ]` | HLS tiers, waveform, and loudness sequentially; returns single ZIP |
+| `audio.hls` | `[x]` | Adaptive HLS tree in one job: master playlist + per-quality `playlist.m3u8`/`segment_%03d.ts` (default 64k/128k/256k AAC, 6s segments), optional `waveform.json` peaks and LUFS loudness; every file listed in `outputs[]` |
 
 ## Upload flow
 

@@ -42,7 +42,7 @@ cd ffmpeg-api
 
 ```bash
 cp .env.example .env.local
-mkdir -p var/database var/uploads var/outputs var/temp
+mkdir -p storage/database storage/app/private/originals storage/app/private/outputs storage/app/private/streams storage/app/temp
 chmod +x scripts/dev.sh
 ```
 
@@ -216,10 +216,11 @@ sudo useradd --system --home /var/lib/ffmpeg-api \
 sudo install -d -o ffmpegapi -g ffmpegapi -m 0750 /opt/ffmpeg-api
 sudo install -d -o ffmpegapi -g ffmpegapi -m 0750 /var/lib/ffmpeg-api
 sudo install -d -o ffmpegapi -g ffmpegapi -m 0750 \
-  /var/lib/ffmpeg-api/uploads \
-  /var/lib/ffmpeg-api/outputs \
-  /var/lib/ffmpeg-api/temp \
-  /var/lib/ffmpeg-api/database
+  /var/lib/ffmpeg-api/storage/app/private/originals \
+  /var/lib/ffmpeg-api/storage/app/private/outputs \
+  /var/lib/ffmpeg-api/storage/app/private/streams \
+  /var/lib/ffmpeg-api/storage/app/temp \
+  /var/lib/ffmpeg-api/storage/database
 sudo install -d -o root -g ffmpegapi -m 0750 /etc/ffmpeg-api
 ```
 

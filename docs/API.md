@@ -444,6 +444,52 @@ Cuts a clip from a video/audio file into an MP4. Requires at least one video or 
 }
 ```
 
+### 5.5 `audio.hls`
+
+Transcodes audio into an adaptive HLS tree in **one job**: a master playlist, one
+playlist + `segment_%03d.ts` set per quality, optionally `waveform.json` and a
+loudness (LUFS) measurement. This is the profile Musix uses for its streaming
+pipeline (64k/128k/256k AAC, 6s segments). Requires an audio stream.
+
+| Option | Type | Default | Allowed Values / Constraints |
+|---|---|---|---|
+| `qualities` | string[] | `["64k","128k","256k"]` | 1–4 entries from `32k, 64k, 96k, 128k, 192k, 256k, 320k`; no duplicates; stored ascending |
+| `segment_seconds` | integer | `6` (or `HLS_SEGMENT_SECONDS`) | `2` to `10` |
+| `include_waveform` | boolean | `true` | Emits `waveform.json` (`{"peaks":[…]}` with 100 peaks) at the tree root |
+| `include_loudness` | boolean | `false` | Measures integrated loudness; returned as `loudness_lufs` in status/callback |
+
+Output tree (job root = `outputs[0]` master playlist):
+
+```
+{job_id|output_path_prefix}/
+├── master.m3u8            (#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS="mp4a.40.2" → 64k/playlist.m3u8, …)
+├── waveform.json          (when include_waveform)
+├── 64k/{playlist.m3u8, segment_000.ts, …}
+├── 128k/{playlist.m3u8, segment_000.ts, …}
+└── 256k/{playlist.m3u8, segment_000.ts, …}
+```
+
+On completion the status response lists every file in `outputs[]`
+(`key`, `size_bytes`, `content_type`, `checksum_sha256`), the singular
+`output` describes `master.m3u8`, and `loudness_lufs` / `probe` are included
+when available. Download the master via `GET /jobs/{id}/download`, or any
+single file via `GET /jobs/{id}/download?path=64k/segment_000.ts`.
+
+Signed jobs may set **`output_path_prefix`** (e.g. a Musix song UUID) so
+outputs are published under `{OUTPUT_PREFIX}/{output_path_prefix}/…` instead
+of the job id — this makes re-processing stable (`job_id="{uuid}_r2"`,
+`output_path_prefix="{uuid}"`).
+
+**Example:**
+```json
+{
+  "qualities": ["64k", "128k", "256k"],
+  "segment_seconds": 6,
+  "include_waveform": true,
+  "include_loudness": true
+}
+```
+
 ---
 
 ## 6. Webhook Callbacks
